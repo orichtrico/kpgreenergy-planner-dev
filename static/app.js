@@ -12,6 +12,21 @@ let projectScurveChart = null;
 let comparisonBarChart = null;
 let lotScurveChart = null;
 let scurveViewMode = 'cutoff'; // 'cutoff' | 'full'
+let currentSheetAlertFilter = 'ALL';
+let lastUserInteractionTs = Date.now();
+
+function getThailandTodayStr() {
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  } catch (e) {
+    const bkk = new Date(Date.now() + 7 * 3600 * 1000);
+    return bkk.toISOString().split('T')[0];
+  }
+}
+
+['mousemove', 'keydown', 'click', 'touchstart', 'scroll'].forEach(evt => {
+  window.addEventListener(evt, () => { lastUserInteractionTs = Date.now(); }, { passive: true });
+});
 
 async function setScurveViewMode(mode) {
   scurveViewMode = mode;
@@ -163,6 +178,36 @@ function renderKPIs() {
   
   const now = new Date();
   document.getElementById('kpi-update-time').innerText = now.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
+  updateHeaderSheetAlertBadge();
+}
+
+function updateHeaderSheetAlertBadge() {
+  const btn = document.getElementById('header-sheet-alert-btn');
+  const txt = document.getElementById('header-sheet-alert-text');
+  if (!btn || !txt || !globalOverview) return;
+  const total = Number(globalOverview.sheet_alert_count || 0);
+  const errCnt = Number(globalOverview.sheet_error_count || 0);
+  if (total > 0) {
+    btn.classList.remove('hidden');
+    btn.classList.add('inline-flex');
+    if (errCnt > 0) {
+      btn.className = 'inline-flex items-center space-x-1.5 bg-rose-600 hover:bg-rose-500 text-white font-bold px-2.5 sm:px-3 py-1.5 rounded-xl text-xs transition shadow-md border border-rose-300/60 whitespace-nowrap';
+      txt.innerText = `ชีตพิมพ์ผิด ${total} จุด`;
+    } else {
+      btn.className = 'inline-flex items-center space-x-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-2.5 sm:px-3 py-1.5 rounded-xl text-xs transition shadow-md border border-amber-300/60 whitespace-nowrap';
+      txt.innerText = `เตือนข้อมูลชีต ${total} จุด`;
+    }
+  } else {
+    btn.classList.remove('hidden');
+    btn.classList.add('inline-flex');
+    btn.className = 'hidden md:inline-flex items-center space-x-1.5 bg-emerald-700/80 hover:bg-emerald-600 text-emerald-100 font-semibold px-2.5 py-1.5 rounded-xl text-xs transition border border-emerald-400/30 whitespace-nowrap';
+    txt.innerText = 'ชีตถูกต้อง 100%';
+  }
+  const modal = document.getElementById('modal-sheet-alerts');
+  if (modal && !modal.classList.contains('hidden')) {
+    renderSheetAlertsModalList();
+  }
+  lucide.createIcons();
 }
 
 // Populate Filter dropdowns
@@ -203,7 +248,10 @@ function updateProjectDropdown(projectsList) {
   if (!prjSel) return;
   prjSel.innerHTML = '';
   (projectsList || []).forEach(p => {
-    prjSel.innerHTML += `<option value="${p.id}">[${p.lot}] ${p.name} (${p.capacity_kwp} kWp)</option>`;
+    const alertCnt = Number(p.sheet_alert_count || 0);
+    const prefix = alertCnt > 0 ? '⚠️ ' : '';
+    const suffix = alertCnt > 0 ? ` — พบจุดผิดในชีต ${alertCnt} จุด` : '';
+    prjSel.innerHTML += `<option value="${p.id}">${prefix}[${escapeHtml(p.lot)}] ${escapeHtml(p.name)} (${p.capacity_kwp} kWp)${suffix}</option>`;
   });
   const exists = currentProject && (projectsList || []).some(p => String(p.id) === String(currentProject.id));
   if (exists) {
@@ -494,12 +542,196 @@ function renderProjectDetail() {
   // Render S-Curve
   renderProjectScurve(p.s_curve);
   
-  // Render Milestone Table
+  // Render Milestone Table (with inline cell-level Google Sheet error alerts)
   renderMilestonesTable(p.milestones || []);
+
+  // Render Pinpoint Google Sheet Alerts Banner for this Project
+  renderProjectSheetAlerts(p);
   
   // Check and render site issue alert if any
   checkAndRenderProjectIssues(p.id);
 }
+
+function renderProjectSheetAlerts(prj) {
+  const banner = document.getElementById('prj-sheet-alert-banner');
+  const titleEl = document.getElementById('prj-sheet-alert-title');
+  const listEl = document.getElementById('prj-sheet-alert-list');
+  if (!banner || !titleEl || !listEl) return;
+
+  const alerts = (prj && Array.isArray(prj.sheet_alerts)) ? prj.sheet_alerts : [];
+  if (alerts.length === 0) {
+    banner.classList.add('hidden');
+    listEl.innerHTML = '';
+    return;
+  }
+
+  const errCnt = alerts.filter(a => a.severity === 'error').length;
+  banner.classList.remove('hidden');
+  banner.className = errCnt > 0
+    ? 'mt-4 p-4 bg-rose-50 border border-rose-300 rounded-2xl space-y-2.5 shadow-sm'
+    : 'mt-4 p-4 bg-amber-50 border border-amber-300 rounded-2xl space-y-2.5 shadow-sm';
+  titleEl.className = errCnt > 0 ? 'text-xs font-bold text-rose-900' : 'text-xs font-bold text-amber-900';
+  titleEl.innerText = `⚠️ ตรวจพบข้อมูลใน Google Sheet ของไซต์ "${prj.name}" ผิดปกติ ${alerts.length} จุด`;
+
+  listEl.innerHTML = alerts.map(a => {
+    const isErr = a.severity === 'error';
+    const pillCls = isErr ? 'bg-rose-600 text-white' : 'bg-amber-500 text-slate-950';
+    const cardCls = isErr
+      ? 'bg-white hover:bg-rose-50/80 border-rose-200 text-rose-950'
+      : 'bg-white hover:bg-amber-50/80 border-amber-200 text-amber-950';
+    const mIdxArg = (a.milestone_index !== null && a.milestone_index !== undefined) ? a.milestone_index : -1;
+    return `
+      <div onclick="scrollToMilestoneRow(${mIdxArg})" class="p-2.5 rounded-xl border ${cardCls} flex flex-col sm:flex-row sm:items-center justify-between gap-2 cursor-pointer transition text-xs">
+        <div class="space-y-0.5 min-w-0">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="px-2 py-0.5 rounded-md font-bold text-[10px] ${pillCls}">ชีต ${escapeHtml(a.sheet)} • ช่อง ${escapeHtml(a.cell)}</span>
+            ${a.milestone_name ? `<span class="font-bold text-slate-800">${escapeHtml(a.milestone_name)}</span>` : ''}
+            <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">${escapeHtml(a.field_th || '')}</span>
+            ${a.raw_value ? `<span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 font-bold">ค่าในชีต: "${escapeHtml(a.raw_value)}"</span>` : ''}
+          </div>
+          <p class="text-[11px] text-slate-700">${escapeHtml(a.message)}</p>
+        </div>
+        ${mIdxArg >= 0 ? `
+          <span class="text-[11px] font-semibold text-emerald-700 shrink-0 flex items-center gap-1">
+            <span>ชี้เป้าในตาราง</span>
+            <i data-lucide="arrow-down-circle" class="w-3.5 h-3.5"></i>
+          </span>
+        ` : ''}
+      </div>
+    `;
+  }).join('');
+  lucide.createIcons();
+}
+
+function scrollToMilestoneRow(mIdx) {
+  if (mIdx === null || mIdx === undefined || mIdx < 0) return;
+  const rowEl = document.getElementById(`ms-row-${mIdx}`);
+  if (!rowEl) return;
+  rowEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  rowEl.classList.add('ring-2', 'ring-rose-500', 'bg-rose-100/80');
+  setTimeout(() => {
+    rowEl.classList.remove('ring-2', 'ring-rose-500', 'bg-rose-100/80');
+  }, 2600);
+}
+
+function openSheetAlertsModal(prefillSearch = '') {
+  const modal = document.getElementById('modal-sheet-alerts');
+  if (!modal) return;
+  const searchInput = document.getElementById('sa-search-input');
+  if (searchInput && typeof prefillSearch === 'string') {
+    searchInput.value = prefillSearch;
+  }
+  currentSheetAlertFilter = 'ALL';
+  modal.classList.remove('hidden');
+  renderSheetAlertsModalList();
+}
+
+function closeSheetAlertsModal() {
+  const modal = document.getElementById('modal-sheet-alerts');
+  if (modal) modal.classList.add('hidden');
+}
+
+function setSheetAlertFilter(mode) {
+  currentSheetAlertFilter = mode;
+  renderSheetAlertsModalList();
+}
+
+function renderSheetAlertsModalList() {
+  const listEl = document.getElementById('sheet-alerts-modal-list');
+  if (!listEl) return;
+  const allAlerts = (globalOverview && Array.isArray(globalOverview.sheet_alerts)) ? globalOverview.sheet_alerts : [];
+  const errCnt = allAlerts.filter(a => a.severity === 'error').length;
+  const warnCnt = allAlerts.length - errCnt;
+
+  const cntAllEl = document.getElementById('sa-cnt-all');
+  const cntErrEl = document.getElementById('sa-cnt-err');
+  const cntWarnEl = document.getElementById('sa-cnt-warn');
+  if (cntAllEl) cntAllEl.innerText = allAlerts.length;
+  if (cntErrEl) cntErrEl.innerText = errCnt;
+  if (cntWarnEl) cntWarnEl.innerText = warnCnt;
+
+  ['ALL', 'ERROR', 'WARNING', 'MASTER', 'Progress'].forEach(k => {
+    const b = document.getElementById(`sa-filter-${k}`);
+    if (!b) return;
+    if (k === currentSheetAlertFilter) {
+      b.classList.add('ring-2', 'ring-offset-1', 'ring-emerald-600');
+    } else {
+      b.classList.remove('ring-2', 'ring-offset-1', 'ring-emerald-600');
+    }
+  });
+
+  const q = ((document.getElementById('sa-search-input') || {}).value || '').trim().toLowerCase();
+  const filtered = allAlerts.filter(a => {
+    if (currentSheetAlertFilter === 'ERROR' && a.severity !== 'error') return false;
+    if (currentSheetAlertFilter === 'WARNING' && a.severity === 'error') return false;
+    if (currentSheetAlertFilter === 'MASTER' && a.sheet !== 'MASTER') return false;
+    if (currentSheetAlertFilter === 'Progress' && a.sheet !== 'Progress') return false;
+    if (q) {
+      const hay = `${a.project_name || ''} ${a.lot || ''} ${a.sheet || ''} ${a.cell || ''} ${a.milestone_name || ''} ${a.raw_value || ''} ${a.message || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = `
+      <div class="py-12 text-center space-y-2">
+        <div class="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
+          <i data-lucide="check-circle-2" class="w-6 h-6"></i>
+        </div>
+        <p class="text-sm font-bold text-emerald-800">ไม่พบรายการผิดปกติในหมวดที่เลือก</p>
+        <p class="text-xs text-slate-500">ข้อมูลใน Google Sheet (MASTER & Progress) ถูกต้องตรงตามมาตรฐาน 100%</p>
+      </div>
+    `;
+    lucide.createIcons();
+    return;
+  }
+
+  listEl.innerHTML = filtered.map(a => {
+    const isErr = a.severity === 'error';
+    const badgeCls = isErr ? 'bg-rose-600 text-white' : 'bg-amber-500 text-slate-950';
+    const borderCls = isErr ? 'border-rose-200 bg-rose-50/40 hover:bg-rose-50' : 'border-amber-200 bg-amber-50/40 hover:bg-amber-50';
+    const mIdx = (a.milestone_index !== null && a.milestone_index !== undefined) ? a.milestone_index : -1;
+    return `
+      <div class="p-3.5 rounded-2xl border ${borderCls} flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition text-xs">
+        <div class="space-y-1 min-w-0">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="px-2 py-0.5 rounded-lg font-bold text-[11px] ${badgeCls}">ชีต ${escapeHtml(a.sheet)} • ช่อง ${escapeHtml(a.cell)}</span>
+            <span class="px-2 py-0.5 rounded-md bg-slate-200/80 text-slate-800 font-bold text-[10px]">${escapeHtml(a.lot || '-')}</span>
+            <span class="font-bold text-slate-900 text-sm">${escapeHtml(a.project_name || '-')}</span>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+            ${a.milestone_name ? `<span class="font-semibold text-emerald-900 bg-emerald-100/70 px-2 py-0.5 rounded">งาน: ${escapeHtml(a.milestone_name)}</span>` : ''}
+            <span class="text-slate-600 font-medium">ช่องข้อมูล: <strong>${escapeHtml(a.field_th || '')}</strong></span>
+            ${a.raw_value ? `<span class="font-mono px-2 py-0.5 rounded bg-white border border-rose-300 text-rose-700 font-bold">ค่าที่พิมพ์ในชีต: "${escapeHtml(a.raw_value)}"</span>` : ''}
+          </div>
+          <p class="text-xs text-slate-700">${escapeHtml(a.message)}</p>
+        </div>
+        <button type="button" onclick="jumpToSheetAlert('${escapeHtml(a.project_id)}', ${mIdx})" class="px-3.5 py-2 rounded-xl bg-[#043327] hover:bg-[#064e3b] text-white font-semibold text-xs shrink-0 flex items-center gap-1.5 shadow-sm">
+          <i data-lucide="crosshair" class="w-3.5 h-3.5"></i>
+          <span>เปิดดูจุดนี้</span>
+        </button>
+      </div>
+    `;
+  }).join('');
+  lucide.createIcons();
+}
+
+async function jumpToSheetAlert(projectId, milestoneIndex) {
+  closeSheetAlertsModal();
+  if (!projectId) return;
+  switchTab('project');
+  await selectProject(projectId);
+  if (milestoneIndex !== null && milestoneIndex !== undefined && milestoneIndex >= 0) {
+    setTimeout(() => scrollToMilestoneRow(milestoneIndex), 180);
+  }
+}
+window.openSheetAlertsModal = openSheetAlertsModal;
+window.closeSheetAlertsModal = closeSheetAlertsModal;
+window.setSheetAlertFilter = setSheetAlertFilter;
+window.renderSheetAlertsModalList = renderSheetAlertsModalList;
+window.jumpToSheetAlert = jumpToSheetAlert;
+window.scrollToMilestoneRow = scrollToMilestoneRow;
 
 function renderProjectScurve(scurveData) {
   const chartEl = document.getElementById('project-scurve-chart');
@@ -614,6 +846,20 @@ function renderProjectScurve(scurveData) {
   projectScurveChart.render();
 }
 
+function renderInlineCellAlerts(alertsList) {
+  if (!alertsList || alertsList.length === 0) return '';
+  return alertsList.map(a => {
+    const isErr = a.severity === 'error';
+    const cls = isErr
+      ? 'bg-rose-100 text-rose-800 border-rose-300'
+      : 'bg-amber-100 text-amber-900 border-amber-300';
+    const valPart = a.raw_value && a.raw_value !== '(เว้นว่าง)' ? ` "${escapeHtml(a.raw_value)}"` : '';
+    return `<div class="mt-1 px-2 py-1 rounded-lg border ${cls} text-[10px] leading-snug font-sans font-semibold" title="${escapeHtml(a.message)}">
+      ⚠️ ชีต ${escapeHtml(a.sheet)} (${escapeHtml(a.cell)}):${valPart} — ${escapeHtml(a.message)}
+    </div>`;
+  }).join('');
+}
+
 function renderMilestonesTable(milestones) {
   const tbody = document.getElementById('milestones-table-body');
   tbody.innerHTML = '';
@@ -621,7 +867,13 @@ function renderMilestonesTable(milestones) {
   
   milestones.forEach((m, idx) => {
     const tr = document.createElement('tr');
-    tr.className = 'hover:bg-slate-50 transition';
+    const mAlerts = Array.isArray(m.sheet_alerts) ? m.sheet_alerts : [];
+    const hasErr = mAlerts.some(a => a.severity === 'error');
+    const hasWarn = mAlerts.length > 0 && !hasErr;
+    tr.id = `ms-row-${idx}`;
+    tr.className = hasErr
+      ? 'bg-rose-50/70 hover:bg-rose-100/70 transition'
+      : (hasWarn ? 'bg-amber-50/50 hover:bg-amber-100/50 transition' : 'hover:bg-slate-50 transition');
     
     const pctVal = Math.round((m.actual_pct || 0) * 100);
     const weightPct = ((m.weight || 0) * 100).toFixed(1) + '%';
@@ -646,13 +898,29 @@ function renderMilestonesTable(milestones) {
       catBadge = '<span class="text-[10px] text-amber-700 bg-amber-50 px-2 py-0.5 rounded">ก่อสร้าง</span>';
     }
 
+    const weightAlerts = mAlerts.filter(a => a.field === 'weight');
+    const planAlerts = mAlerts.filter(a => ['planned_start', 'planned_finish', 'planned_dates'].includes(a.field));
+    const actDateAlerts = mAlerts.filter(a => ['actual_start', 'actual_finish'].includes(a.field));
+    const actPctAlerts = mAlerts.filter(a => a.field === 'actual_pct');
+    const nameBadge = mAlerts.length > 0
+      ? `<span class="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold ${hasErr ? 'bg-rose-600 text-white' : 'bg-amber-500 text-slate-950'}">⚠️ ชีตผิด ${mAlerts.length}</span>`
+      : '';
     
     tr.innerHTML = `
-      <td class="py-3 px-4 font-medium text-slate-900">${m.name}</td>
+      <td class="py-3 px-4 font-medium text-slate-900">${escapeHtml(m.name)}${nameBadge}</td>
       <td class="py-3 px-3">${catBadge}</td>
-      <td class="py-3 px-3 text-center font-mono font-semibold text-slate-700">${weightPct}</td>
-      <td class="py-3 px-3 text-slate-500 font-mono">${m.planned_start || '-'} <br><span class="text-slate-400">ถึง</span> ${m.planned_finish || '-'}</td>
-      <td class="py-3 px-3 text-slate-700 font-mono">${m.actual_start || '-'} <br><span class="text-slate-400">ถึง</span> ${(pctVal >= 100 && m.actual_finish) ? m.actual_finish : '-'}</td>
+      <td class="py-3 px-3 text-center font-mono font-semibold text-slate-700">
+        ${weightPct}
+        ${renderInlineCellAlerts(weightAlerts)}
+      </td>
+      <td class="py-3 px-3 text-slate-500 font-mono">
+        ${escapeHtml(m.planned_start || '-')} <br><span class="text-slate-400">ถึง</span> ${escapeHtml(m.planned_finish || '-')}
+        ${renderInlineCellAlerts(planAlerts)}
+      </td>
+      <td class="py-3 px-3 text-slate-700 font-mono">
+        ${escapeHtml(m.actual_start || '-')} <br><span class="text-slate-400">ถึง</span> ${escapeHtml((pctVal >= 100 && m.actual_finish) ? m.actual_finish : '-')}
+        ${renderInlineCellAlerts(actDateAlerts)}
+      </td>
       <td class="py-3 px-4">
         <div class="flex items-center space-x-2">
           <div class="w-20 bg-slate-100 rounded-full h-2 overflow-hidden">
@@ -660,6 +928,7 @@ function renderMilestonesTable(milestones) {
           </div>
           <span class="font-bold text-slate-800 w-8 text-right">${pctVal}%</span>
         </div>
+        ${renderInlineCellAlerts(actPctAlerts)}
       </td>
       <td class="py-3 px-3 text-center font-mono font-semibold text-emerald-600">${contribPct}</td>
       <td class="py-3 px-3 text-center">${statusBadge}</td>
@@ -1265,10 +1534,16 @@ async function renderComparisonTab() {
       }
       
       const varColor = s.display_variance >= 0 ? 'text-emerald-600 font-semibold' : 'text-rose-600 font-bold';
+      const prjMeta = (allProjects || []).find(ap => ap.id === s.id) || {};
+      const sAlertCnt = Number(prjMeta.sheet_alert_count || 0);
+      const sAlertErr = Number(prjMeta.sheet_error_count || 0);
+      const sAlertPill = sAlertCnt > 0
+        ? `<span class="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold ${sAlertErr > 0 ? 'bg-rose-600 text-white' : 'bg-amber-400 text-slate-950'}" title="พบจุดผิดปกติใน Google Sheet ${sAlertCnt} จุด">⚠️ ชีตผิด ${sAlertCnt}</span>`
+        : '';
       
       tr.innerHTML = `
         <td class="py-3 px-3 text-center text-slate-400 font-mono">${idx + 1}</td>
-        <td class="py-3 px-4 font-bold text-slate-900 cursor-pointer hover:text-emerald-700" onclick="openProjectFromComparison('${s.id}')">${s.name}</td>
+        <td class="py-3 px-4 font-bold text-slate-900 cursor-pointer hover:text-emerald-700" onclick="openProjectFromComparison('${s.id}')">${escapeHtml(s.name)}${sAlertPill}</td>
         <td class="py-3 px-3"><span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">${s.lot || '-'}</span></td>
         <td class="py-3 px-3 text-slate-600">${s.business_unit || '-'}</td>
         <td class="py-3 px-3 text-right font-mono font-bold text-amber-600">${Number(s.capacity_kwp).toLocaleString()}</td>
@@ -2457,16 +2732,34 @@ function openQuickUpdateModal(milestoneName = null, pctVal = 100, actStart = '',
   if (planStartEl) planStartEl.value = planStart || (curM ? curM.planned_start : '') || '';
   if (planFinishEl) planFinishEl.value = planFinish || (curM ? curM.planned_finish : '') || '';
 
-  // Auto-fill password if remembered in session
+  // Auto-fill password ONLY if previously authenticated in this browser session
   const pwdInput = document.getElementById('modal-editor-password');
   const sessionPwd = sessionStorage.getItem('kpg_auth_pwd');
   if (pwdInput) {
-    pwdInput.value = sessionPwd || 'KPGEditor';
+    pwdInput.value = sessionPwd || '';
   }
   
   modal.classList.remove('hidden');
   lucide.createIcons();
 }
+
+function onModalMilestoneSelectChange() {
+  const mSel = document.getElementById('modal-milestone-select');
+  if (!mSel || !currentProject) return;
+  const targetName = mSel.value;
+  const foundM = (currentProject.milestones || []).find(x => x.name === targetName);
+  if (foundM) {
+    const p = Math.round((foundM.actual_pct || 0) * 100);
+    setModalPct(p);
+    document.getElementById('modal-start-date').value = foundM.actual_start || '';
+    document.getElementById('modal-finish-date').value = (p >= 100 && foundM.actual_finish) ? foundM.actual_finish : '';
+    const planStartEl = document.getElementById('modal-plan-start-date');
+    const planFinishEl = document.getElementById('modal-plan-finish-date');
+    if (planStartEl) planStartEl.value = foundM.planned_start || '';
+    if (planFinishEl) planFinishEl.value = foundM.planned_finish || '';
+  }
+}
+window.onModalMilestoneSelectChange = onModalMilestoneSelectChange;
 
 function closeQuickUpdateModal() {
   const modal = document.getElementById('update-modal');
@@ -2483,7 +2776,7 @@ function setModalPct(val) {
   
   if (val >= 100) {
     if (finishInput && !finishInput.value) {
-      finishInput.value = new Date().toISOString().split('T')[0];
+      finishInput.value = getThailandTodayStr();
     }
   } else {
     if (finishInput) finishInput.value = '';
@@ -2738,6 +3031,8 @@ async function saveWebAppUrl() {
     showToast('กรุณาวาง URL ของ Web App จาก Apps Script', 'error');
     return;
   }
+  const pwd = sessionStorage.getItem('kpg_auth_pwd') || prompt('กรุณาใส่รหัสผ่านผู้แก้ไข (Editor Password) เพื่อบันทึก Web App URL:', '') || '';
+  if (!pwd) return;
   
   localStorage.setItem('kpgreenergy_webapp_url', url);
   
@@ -2745,12 +3040,17 @@ async function saveWebAppUrl() {
     const res = await fetch('/api/save-webapp-url', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ webapp_url: url })
+      body: JSON.stringify({ webapp_url: url, password: pwd.trim() })
     });
     const data = await res.json();
+    if (!res.ok) {
+      showToast(data.detail || 'รหัสผ่านไม่ถูกต้อง', 'error');
+      return;
+    }
+    sessionStorage.setItem('kpg_auth_pwd', pwd.trim());
     showToast(data.message || 'บันทึกลิงก์เขียน 2-Way ถาวรบนเซิร์ฟเวอร์เรียบร้อยแล้ว!');
   } catch (err) {
-    showToast('บันทึกบนเซิร์ฟเวอร์สำเร็จ (Local)');
+    showToast('บันทึกบนเบราว์เซอร์สำเร็จ (Local)');
   }
 }
 
@@ -2762,9 +3062,12 @@ let isPollingSync = false;
 
 async function checkLiveStatus() {
   if (isPollingSync) return;
+  // Pause background polling when tab is hidden or idle > 15 min so Render Free Tier can sleep and save 750h quota
+  if (document.hidden) return;
+  if ((Date.now() - lastUserInteractionTs) > 15 * 60 * 1000) return;
   
   // Don't interrupt user if they have any edit/create modal open
-  const openModalIds = ['update-modal', 'add-project-modal', 'add-issue-modal', 'cctv-modal', 'edit-milestone-modal'];
+  const openModalIds = ['update-modal', 'add-project-modal', 'add-issue-modal', 'modal-issue', 'cctv-modal', 'edit-milestone-modal'];
   for (const mId of openModalIds) {
     const el = document.getElementById(mId);
     if (el && !el.classList.contains('hidden')) {
@@ -2831,9 +3134,13 @@ async function refreshDataSilently() {
 
 // Start auto polling: every 4 seconds for fast real-time collaborative updates + instant on window focus
 setInterval(checkLiveStatus, 4000);
-window.addEventListener('focus', checkLiveStatus);
+window.addEventListener('focus', () => {
+  lastUserInteractionTs = Date.now();
+  checkLiveStatus();
+});
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
+    lastUserInteractionTs = Date.now();
     checkLiveStatus();
   }
 });
@@ -3666,7 +3973,7 @@ function renderPhotoCards(photos, prj) {
   lucide.createIcons();
 }
 
-function compressImageClientSide(file, maxWidth = 1600, maxHeight = 1600, quality = 0.8) {
+function compressImageClientSide(file, maxWidth = 1280, maxHeight = 1280, quality = 0.75) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.readAsDataURL(file);

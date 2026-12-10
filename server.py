@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from engine import ProjectEngine
+from engine import ProjectEngine, bkk_now, bkk_today
 
 app = FastAPI(title="KPGreenergy Planner", version="1.0.0")
 
@@ -97,6 +97,7 @@ class SyncQueueManager:
     def __init__(self):
         self.pending_milestones = {}  # key: f"{prj_id}:{m_name}" -> dict
         self.pending_issues = {}      # key: issue_id -> dict
+        self.pending_projects = {}    # key: project_name_lower -> dict
         self.lock = threading.Lock()
 
     def record_milestone_edit(self, project_id: str, milestone_name: str, payload: dict):
@@ -130,12 +131,42 @@ class SyncQueueManager:
             item = self.pending_milestones.get(key)
             if not item:
                 return False
-            # Protect while web writeback is actively in-flight (up to 20s max)
+            # Protect while web writeback is actively in-flight (up to 25s max)
             if not item.get("synced", False):
-                return (time.time() - item.get("timestamp", 0)) < 20
+                return (time.time() - item.get("timestamp", 0)) < 25
             # Brief 10-second grace window after writeback completes for CSV cache propagation
             synced_at = item.get("synced_at", 0)
             return (time.time() - synced_at) < 10
+
+    def record_project_create(self, project_name: str, payload: dict):
+        key = str(project_name).strip().lower()
+        if not key:
+            return
+        with self.lock:
+            self.pending_projects[key] = {
+                "project_name": project_name,
+                "payload": payload,
+                "timestamp": time.time(),
+                "synced": False,
+                "retries": 0
+            }
+
+    def mark_project_synced(self, project_name: str):
+        key = str(project_name).strip().lower()
+        with self.lock:
+            if key in self.pending_projects:
+                self.pending_projects[key]["synced"] = True
+                self.pending_projects[key]["synced_at"] = time.time()
+
+    def is_project_protected(self, project_name: str) -> bool:
+        key = str(project_name).strip().lower()
+        with self.lock:
+            item = self.pending_projects.get(key)
+            if not item:
+                return False
+            if not item.get("synced", False):
+                return (time.time() - item.get("timestamp", 0)) < 300
+            return (time.time() - item.get("synced_at", 0)) < 60
 
     def record_issue_edit(self, issue_id: str, payload: dict):
         iid = str(issue_id).strip()
@@ -161,23 +192,16 @@ engine.sync_manager = sync_manager
 
 # Data Version for Real-Time Auto Sync across open tabs
 DATA_VERSION = 1
-LAST_UPDATE_TIME = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+LAST_UPDATE_TIME = bkk_now().strftime("%Y-%m-%d %H:%M:%S")
 LAST_SHEET_SYNC_TIME = 0
 LAST_ISSUES_SYNC_TIME = 0
+LAST_PHOTOS_SYNC_TIME = 0
 IS_SYNCING_SHEET = False
-
-# Render Keep-Alive Auto-Pinger Configuration (Prevents 15-min Free Tier Sleep)
-RENDER_PUBLIC_URL = os.environ.get(
-    "RENDER_EXTERNAL_URL",
-    "https://kpgreenergy-planner-dev01.onrender.com"
-).rstrip("/")
-KEEP_ALIVE_COUNT = 0
-LAST_KEEP_ALIVE_TIME = "กำลังเริ่มต้นระบบ..."
 
 def notify_data_updated():
     global DATA_VERSION, LAST_UPDATE_TIME
     DATA_VERSION += 1
-    LAST_UPDATE_TIME = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    LAST_UPDATE_TIME = bkk_now().strftime("%Y-%m-%d %H:%M:%S")
 
 def sync_issues_from_sheet() -> int:
     target_url = getattr(engine, "google_sheet_webapp_url", "") or DEFAULT_WEBAPP_URL
@@ -188,17 +212,38 @@ def sync_issues_from_sheet() -> int:
         resp = requests.get(url, timeout=15, allow_redirects=True)
         if resp.status_code == 200:
             res_json = resp.json()
-            issues_list = res_json.get("issues", [])
-            if issues_list is not None:
-                engine.set_issues_from_sheet(issues_list)
-                print(f"[SheetSync] Synced {len(issues_list)} issues from Google Sheet (Clean 1:1 match).")
-                return len(issues_list)
+            if res_json.get("status") == "success":
+                issues_list = res_json.get("issues", [])
+                if issues_list is not None:
+                    engine.set_issues_from_sheet(issues_list)
+                    print(f"[SheetSync] Synced {len(issues_list)} issues from Google Sheet (Clean 1:1 match).")
+                    return len(issues_list)
     except Exception as e:
         print(f"[SheetSync Warning] Failed to sync issues from sheet: {e}")
     return 0
 
+def sync_photos_from_sheet() -> int:
+    target_url = getattr(engine, "google_sheet_webapp_url", "") or DEFAULT_WEBAPP_URL
+    if not target_url or "script.google.com" not in target_url:
+        return 0
+    try:
+        url = target_url + ("&" if "?" in target_url else "?") + "action=get_photos"
+        resp = requests.get(url, timeout=18, allow_redirects=True)
+        if resp.status_code == 200:
+            res_json = resp.json()
+            if res_json.get("status") == "success":
+                photos_list = res_json.get("photos", [])
+                if isinstance(photos_list, list) and photos_list:
+                    updated = engine.set_photos_from_sheet(photos_list)
+                    if updated > 0:
+                        print(f"[SheetSync] Synced {updated} photo slots from Google Sheet Project_Photos.")
+                    return updated
+    except Exception as e:
+        print(f"[SheetSync Warning] Failed to sync photos from sheet: {e}")
+    return 0
+
 def do_sheet_sync(force_issues: bool = False) -> int:
-    global LAST_SHEET_SYNC_TIME, LAST_ISSUES_SYNC_TIME, IS_SYNCING_SHEET
+    global LAST_SHEET_SYNC_TIME, LAST_ISSUES_SYNC_TIME, LAST_PHOTOS_SYNC_TIME, IS_SYNCING_SHEET
     if IS_SYNCING_SHEET:
         return 0
     try:
@@ -208,9 +253,13 @@ def do_sheet_sync(force_issues: bool = False) -> int:
         if force_issues or (now_t - LAST_ISSUES_SYNC_TIME) >= 60:
             sync_issues_from_sheet()
             LAST_ISSUES_SYNC_TIME = now_t
-        if count > 0:
+        photo_changes = 0
+        if force_issues or (now_t - LAST_PHOTOS_SYNC_TIME) >= 180:
+            photo_changes = sync_photos_from_sheet()
+            LAST_PHOTOS_SYNC_TIME = now_t
+        if count > 0 or photo_changes > 0:
             notify_data_updated()
-            print(f"[SheetSync] Real-time synced {count} projects from MASTER/Progress (v{DATA_VERSION}).")
+            print(f"[SheetSync] Real-time synced {count} project changes, {photo_changes} photo changes (v{DATA_VERSION}).")
         LAST_SHEET_SYNC_TIME = now_t
         return count
     except Exception as e:
@@ -234,37 +283,6 @@ def background_periodic_sync():
         except:
             pass
 
-def background_keep_alive_worker():
-    """
-    ยิงสัญญาณปลุกเซิร์ฟเวอร์ Render ผ่าน Public URL ทุกๆ 4 นาที (240 วินาที)
-    ป้องกันไม่ให้ Render Free Tier ตัดเข้าโหมด Sleep (15 นาที) โดยอัตโนมัติ
-    """
-    global KEEP_ALIVE_COUNT, LAST_KEEP_ALIVE_TIME
-    time.sleep(25)  # รอให้เซิร์ฟเวอร์เปิดพอร์ตพร้อมรับงานก่อน
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) KPGreenergy-KeepAlive/1.9",
-        "Accept": "application/json, text/plain, */*",
-        "Cache-Control": "no-cache"
-    }
-    while True:
-        try:
-            if RENDER_PUBLIC_URL and "onrender.com" in RENDER_PUBLIC_URL:
-                ping_url = f"{RENDER_PUBLIC_URL}/api/live-status?keepalive={int(time.time())}"
-                resp = requests.get(ping_url, headers=headers, timeout=15)
-                KEEP_ALIVE_COUNT += 1
-                LAST_KEEP_ALIVE_TIME = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                print(f"[KeepAlive] #{KEEP_ALIVE_COUNT} Pinged {ping_url} -> HTTP {resp.status_code}")
-
-                # ทุกๆ 2 รอบ (8 นาที) ให้เรียก Google Apps Script เพื่อสะกิดกลับมาที่ Render อีกชั้น
-                if KEEP_ALIVE_COUNT % 2 == 0:
-                    gas_url = getattr(engine, "google_sheet_webapp_url", "") or DEFAULT_WEBAPP_URL
-                    if gas_url and "script.google.com" in gas_url:
-                        sep = "&" if "?" in gas_url else "?"
-                        requests.get(f"{gas_url}{sep}action=keep_alive", timeout=15, allow_redirects=True)
-        except Exception as e:
-            print(f"[KeepAlive Warning] Self-ping error: {e}")
-        time.sleep(240)  # ยิงซ้ำทุกๆ 4 นาที (240 วินาที)
-
 def background_retry_worker():
     while True:
         time.sleep(20)  # Retry pending queue every 20 seconds
@@ -284,14 +302,10 @@ def background_retry_worker():
             try:
                 resp = requests.post(target_write_url, json=payload, timeout=18, allow_redirects=True)
                 if resp.status_code == 200:
-                    try:
-                        rj = resp.json()
-                        if rj.get("status") == "success":
-                            sync_manager.mark_milestone_synced(payload["project_id"], payload["milestone_name"])
-                            print(f"[RetrySync] Milestone synced: {k}")
-                            continue
-                    except:
+                    rj = resp.json()
+                    if rj.get("status") == "success":
                         sync_manager.mark_milestone_synced(payload["project_id"], payload["milestone_name"])
+                        print(f"[RetrySync] Milestone synced: {k}")
                         continue
                 with sync_manager.lock:
                     if k in sync_manager.pending_milestones:
@@ -314,14 +328,10 @@ def background_retry_worker():
             try:
                 resp = requests.post(target_write_url, json=payload, timeout=18, allow_redirects=True)
                 if resp.status_code == 200:
-                    try:
-                        rj = resp.json()
-                        if rj.get("status") == "success":
-                            sync_manager.mark_issue_synced(iid)
-                            print(f"[RetrySync] Issue synced: {iid}")
-                            continue
-                    except:
+                    rj = resp.json()
+                    if rj.get("status") == "success":
                         sync_manager.mark_issue_synced(iid)
+                        print(f"[RetrySync] Issue synced: {iid}")
                         continue
                 with sync_manager.lock:
                     if iid in sync_manager.pending_issues:
@@ -332,6 +342,32 @@ def background_retry_worker():
                         sync_manager.pending_issues[iid]["retries"] += 1
                 print(f"[RetrySync Warning] Issue {iid} retry failed: {e}")
 
+        # 3. Retry pending newly created projects
+        with sync_manager.lock:
+            p_items = [
+                (pk, dict(v)) for pk, v in sync_manager.pending_projects.items()
+                if not v.get("synced", False) and v.get("retries", 0) < 15
+            ]
+
+        for pk, item in p_items:
+            payload = item["payload"]
+            try:
+                resp = requests.post(target_write_url, json=payload, timeout=25, allow_redirects=True)
+                if resp.status_code == 200:
+                    rj = resp.json()
+                    if rj.get("status") == "success":
+                        sync_manager.mark_project_synced(item["project_name"])
+                        print(f"[RetrySync] New project synced to sheet: {item['project_name']}")
+                        continue
+                with sync_manager.lock:
+                    if pk in sync_manager.pending_projects:
+                        sync_manager.pending_projects[pk]["retries"] += 1
+            except Exception as e:
+                with sync_manager.lock:
+                    if pk in sync_manager.pending_projects:
+                        sync_manager.pending_projects[pk]["retries"] += 1
+                print(f"[RetrySync Warning] Project {pk} retry failed: {e}")
+
 @app.on_event("startup")
 async def on_startup():
     # Sync latest Google Sheet on server startup
@@ -339,19 +375,13 @@ async def on_startup():
     trigger_background_sheet_sync()
     threading.Thread(target=background_periodic_sync, daemon=True).start()
     threading.Thread(target=background_retry_worker, daemon=True).start()
-    threading.Thread(target=background_keep_alive_worker, daemon=True).start()
 
 @app.get("/api/live-status")
-@app.get("/api/keep-alive")
 async def get_live_status():
-    global DATA_VERSION, LAST_UPDATE_TIME, KEEP_ALIVE_COUNT, LAST_KEEP_ALIVE_TIME
+    global DATA_VERSION, LAST_UPDATE_TIME
     return {
         "version": DATA_VERSION,
-        "last_update": LAST_UPDATE_TIME,
-        "keep_alive_active": True,
-        "keep_alive_pings": KEEP_ALIVE_COUNT,
-        "last_keep_alive": LAST_KEEP_ALIVE_TIME,
-        "render_url": RENDER_PUBLIC_URL
+        "last_update": LAST_UPDATE_TIME
     }
 
 @app.get("/api/sync-latest")
@@ -477,8 +507,24 @@ async def debug_log(err: str = ""):
     return {"ok": True}
 
 # API Endpoints
+@app.get("/api/sheet-alerts")
+async def get_sheet_alerts():
+    alerts = getattr(engine, "sheet_alerts", []) or []
+    err_cnt = sum(1 for a in alerts if a.get("severity") == "error")
+    warn_cnt = len(alerts) - err_cnt
+    affected_prjs = len(set(a.get("project_id") for a in alerts if a.get("project_id")))
+    return {
+        "total": len(alerts),
+        "error_count": err_cnt,
+        "warning_count": warn_cnt,
+        "affected_projects": affected_prjs,
+        "alerts": alerts
+    }
+
 @app.get("/api/overview")
 async def get_overview():
+    if engine.ensure_daily_metrics_fresh():
+        engine.save_to_cache()
     projects = engine.projects
     total_projects = len(projects)
     total_capacity = sum(p.get("capacity_kwp", 0.0) for p in projects)
@@ -500,6 +546,8 @@ async def get_overview():
     
     phases = engine.get_phase_summary()
     energized_summary = engine.get_energized_summary()
+    alerts = getattr(engine, "sheet_alerts", []) or []
+    err_cnt = sum(1 for a in alerts if a.get("severity") == "error")
 
     return {
         "total_projects": total_projects,
@@ -516,7 +564,11 @@ async def get_overview():
         "lots": lots,
         "installation_types": installation_types,
         "phases": phases,
-        "energized": energized_summary
+        "energized": energized_summary,
+        "sheet_alert_count": len(alerts),
+        "sheet_error_count": err_cnt,
+        "sheet_warning_count": len(alerts) - err_cnt,
+        "sheet_alerts": alerts
     }
 
 @app.get("/api/projects")
@@ -526,6 +578,8 @@ async def get_projects(
     status: Optional[str] = None,
     search: Optional[str] = None
 ):
+    if engine.ensure_daily_metrics_fresh():
+        engine.save_to_cache()
     results = []
     for p in engine.projects:
         if lot and p.get("lot") != lot:
@@ -542,6 +596,7 @@ async def get_projects(
             if not (name_match or bu_match or lot_match):
                 continue
         
+        p_alerts = p.get("sheet_alerts", []) or []
         results.append({
             "id": p["id"],
             "name": p["name"],
@@ -559,7 +614,9 @@ async def get_projects(
             "planned_progress_pct": p["planned_progress_pct"],
             "variance_pct": p["variance_pct"],
             "status": p["status"],
-            "status_th": p["status_th"]
+            "status_th": p["status_th"],
+            "sheet_alert_count": len(p_alerts),
+            "sheet_error_count": sum(1 for a in p_alerts if a.get("severity") == "error")
         })
     
     return {"count": len(results), "projects": results}
@@ -572,7 +629,8 @@ async def get_project_detail(project_id: str):
 
 def background_sync_new_project_to_sheet(prj: dict):
     """
-    Asynchronously notifies Google Apps Script to append the new project row into Google Sheets (Approach C).
+    Asynchronously notifies Google Apps Script to append the new project row into Google Sheets (Approach C),
+    with automatic retry queue and pruning protection.
     """
     target_url = engine.google_sheet_webapp_url or DEFAULT_WEBAPP_URL
     if not target_url or "script.google.com" not in target_url:
@@ -603,11 +661,17 @@ def background_sync_new_project_to_sheet(prj: dict):
         ]
     }
 
+    sync_manager.record_project_create(prj.get("name", ""), payload)
+
     try:
         resp = requests.post(target_url, json=payload, timeout=25, allow_redirects=True)
         print(f"[SheetSync NewProject] Google Sheet webhook response status: {resp.status_code}, body: {resp.text[:200]}")
+        if resp.status_code == 200:
+            rj = resp.json()
+            if rj.get("status") == "success":
+                sync_manager.mark_project_synced(prj.get("name", ""))
     except Exception as e:
-        print(f"[SheetSync NewProject Warning] Failed to write new project to Google Sheet: {e}")
+        print(f"[SheetSync NewProject Warning] Queued for background retry: {e}")
 
 @app.get("/api/cal-progress-weights")
 async def get_cal_progress_weights(
@@ -657,7 +721,7 @@ async def create_new_project(req: ProjectCreateRequest):
         data = req.dict()
         new_prj = engine.add_new_project(data, trigger_cache_save=True)
         DATA_VERSION += 1
-        LAST_UPDATE_TIME = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        LAST_UPDATE_TIME = bkk_now().strftime("%Y-%m-%d %H:%M:%S")
 
         # Asynchronously sync to Google Sheet via Apps Script
         threading.Thread(
@@ -696,7 +760,7 @@ async def get_lot_weekly_progress(lot: Optional[str] = None):
     all_weeks = scurve_info.get("weeks", [])
     all_labels = scurve_info.get("labels", [])
 
-    today_str = date.today().strftime('%Y-%m-%d')
+    today_str = bkk_today().strftime('%Y-%m-%d')
     current_week_idx = 0
     for idx, w_date in enumerate(all_weeks):
         if today_str >= str(w_date)[:10]:
@@ -841,8 +905,16 @@ async def create_issue_endpoint(req: IssueCreateRequest):
         try:
             gs_resp = requests.post(target_write_url, json=payload, timeout=18, allow_redirects=True)
             if gs_resp.status_code == 200:
-                gsheet_synced = True
-                sync_manager.mark_issue_synced(new_issue["id"])
+                rj = gs_resp.json()
+                if rj.get("status") == "success":
+                    gsheet_synced = True
+                    assigned_id = str(rj.get("issue_id") or "").strip()
+                    if assigned_id and assigned_id != new_issue["id"]:
+                        new_issue["id"] = assigned_id
+                        engine.save_issues_cache()
+                    sync_manager.mark_issue_synced(new_issue["id"])
+                else:
+                    gsheet_synced = True  # Queued for background worker retry
             else:
                 gsheet_synced = True  # Queued for background worker retry
         except Exception as e:
@@ -906,7 +978,9 @@ async def update_issue_endpoint(issue_id: str, req: IssueUpdateRequest):
         try:
             gs_resp = requests.post(target_write_url, json=payload, timeout=18, allow_redirects=True)
             if gs_resp.status_code == 200:
-                sync_manager.mark_issue_synced(issue_id)
+                rj = gs_resp.json()
+                if rj.get("status") == "success":
+                    sync_manager.mark_issue_synced(issue_id)
         except Exception as e:
             print(f"[Warning] Issue update sync queued for background retry: {e}")
 
@@ -933,6 +1007,21 @@ async def delete_issue_endpoint(issue_id: str, request: Request):
         raise HTTPException(status_code=404, detail="ไม่พบรายการปัญหาที่จะลบ")
         
     notify_data_updated()
+
+    # Delete row from Google Sheet Weekly_Issues so it does not reappear on periodic sync
+    target_write_url = getattr(engine, "google_sheet_webapp_url", "") or DEFAULT_WEBAPP_URL
+    if target_write_url and "script.google.com" in target_write_url:
+        del_payload = {"action": "delete_issue", "issue_id": issue_id}
+        sync_manager.record_issue_edit(f"del:{issue_id}", del_payload)
+        def _del_issue():
+            try:
+                r = requests.post(target_write_url, json=del_payload, timeout=18, allow_redirects=True)
+                if r.status_code == 200 and r.json().get("status") == "success":
+                    sync_manager.mark_issue_synced(f"del:{issue_id}")
+            except Exception as ex:
+                print(f"[Issue Delete Sheet Warning] {ex}")
+        threading.Thread(target=_del_issue, daemon=True).start()
+
     return {"success": True, "message": f"ลบรายการปัญหา {issue_id} สำเร็จ"}
 
 # =========================================================================
@@ -1034,6 +1123,23 @@ async def delete_project_photo_endpoint(project_id: str, slot: int, request: Req
         
     success = engine.delete_project_photo(project_id, slot)
     notify_data_updated()
+
+    prj = engine.projects_dict.get(str(project_id))
+    prj_name = prj.get("name", "") if prj else ""
+    target_write_url = getattr(engine, "google_sheet_webapp_url", "") or DEFAULT_WEBAPP_URL
+    if target_write_url and "script.google.com" in target_write_url:
+        def _del_photo():
+            try:
+                requests.post(target_write_url, json={
+                    "action": "delete_photo",
+                    "project_id": str(project_id),
+                    "project_name": prj_name,
+                    "slot": slot
+                }, timeout=18, allow_redirects=True)
+            except Exception as ex:
+                print(f"[Photo Delete Sheet Warning] {ex}")
+        threading.Thread(target=_del_photo, daemon=True).start()
+
     return {"success": success, "message": f"ลบรูปภาพ Slot {slot} สำเร็จ"}
 
 @app.post("/api/update-milestone")
@@ -1087,6 +1193,10 @@ async def update_milestone(req: MilestoneUpdateRequest):
             "actual_finish": req.actual_finish or "",
             "planned_start": req.planned_start or "",
             "planned_finish": req.planned_finish or "",
+            "has_actual_start": req.actual_start is not None,
+            "has_actual_finish": req.actual_finish is not None,
+            "has_planned_start": req.planned_start is not None,
+            "has_planned_finish": req.planned_finish is not None,
             "updated_by": req.updated_by or "Web Editor",
             "note": req.note or "อัปเดตผ่านระบบ (KPGreenergy Planner)",
             "source": "webapp"
@@ -1098,18 +1208,13 @@ async def update_milestone(req: MilestoneUpdateRequest):
         try:
             gs_resp = requests.post(target_write_url, json=payload, timeout=18, allow_redirects=True)
             if gs_resp.status_code == 200:
-                try:
-                    res_json = gs_resp.json()
-                    if res_json.get("status") == "success":
-                        gsheet_synced = True
-                        sync_manager.mark_milestone_synced(req.project_id, req.milestone_name)
-                        gsheet_msg = " และบันทึกลง Google Sheet เรียบร้อยแล้ว ✅"
-                    else:
-                        gsheet_msg = f" (Google Sheet แจ้ง: {res_json.get('message')})"
-                except:
+                res_json = gs_resp.json()
+                if res_json.get("status") == "success":
                     gsheet_synced = True
                     sync_manager.mark_milestone_synced(req.project_id, req.milestone_name)
-                    gsheet_msg = " และส่งข้อมูลไปยัง Google Sheet เรียบร้อยแล้ว ✅"
+                    gsheet_msg = " และบันทึกลง Google Sheet เรียบร้อยแล้ว ✅"
+                else:
+                    gsheet_msg = f" (Google Sheet แจ้ง: {res_json.get('message')})"
             else:
                 gsheet_msg = " (เข้าคิวซิงค์อัตโนมัติในพื้นหลังแล้ว ⏳)"
                 gsheet_synced = True  # Queued in background retry worker!
@@ -1295,6 +1400,7 @@ async def handle_webhook(request: Request):
                     engine.save_to_cache()
                     eng_res = True
                 notify_data_updated()
+                trigger_background_sheet_sync()
                 return {
                     "status": "ok",
                     "updated": eng_res,
@@ -1308,18 +1414,12 @@ async def handle_webhook(request: Request):
                     "version": DATA_VERSION
                 }
 
-            # Case 2: Edit made in Tab Progress (Actual Start, Actual Finish, Actual %)
+            # Case 2: Edit made in Tab Progress (Actual Start, Actual Finish, Actual % - 100% strict fidelity, no fake 50%/100%)
             raw_pct_in = body.get("new_value", body.get("actual_pct"))
             if raw_pct_in is None or str(raw_pct_in).strip() in ("", "-"):
                 val_pct = 0.0
             else:
                 val_pct = safe_parse_progress_pct(raw_pct_in, fallback=0.0)
-            
-            if val_pct == 0.0:
-                if body.get("actual_finish") and str(body.get("actual_finish")).strip() not in ("", "-"):
-                    val_pct = 1.0
-                elif body.get("actual_start") and str(body.get("actual_start")).strip() not in ("", "-"):
-                    val_pct = 0.5
                     
             eng_res = engine.update_milestone(
                 project_id=p_id,
@@ -1331,6 +1431,7 @@ async def handle_webhook(request: Request):
             )
             if eng_res:
                 notify_data_updated()
+                trigger_background_sheet_sync()
             return {
                 "status": "ok",
                 "updated": eng_res,
@@ -1376,16 +1477,16 @@ async def sync_google_sheet(request: Request):
 
 @app.post("/api/save-webapp-url")
 async def save_webapp_url_endpoint(request: Request):
-    try:
-        body = await request.json()
-        url = body.get("webapp_url", "").strip()
-        if url:
-            engine.google_sheet_webapp_url = url
-            engine.save_to_cache()
-            return {"success": True, "message": "บันทึก Google Apps Script Web App URL บนเซิร์ฟเวอร์เรียบร้อยแล้ว (ใช้งานได้กับทุกเครื่องและ LINE LIFF)"}
-        raise HTTPException(status_code=400, detail="Missing webapp_url")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    body = await request.json()
+    pwd = str(body.get("password") or "").strip()
+    if EDITOR_PASSWORD and pwd != EDITOR_PASSWORD:
+        raise HTTPException(status_code=401, detail="รหัสผ่านไม่ถูกต้อง กรุณาระบุรหัสผ่านผู้แก้ไข (Editor Password)")
+    url = body.get("webapp_url", "").strip()
+    if not url or "script.google.com" not in url:
+        raise HTTPException(status_code=400, detail="กรุณาระบุลิงก์ Google Apps Script Web App URL ที่ถูกต้อง (script.google.com)")
+    engine.google_sheet_webapp_url = url
+    engine.save_to_cache()
+    return {"success": True, "message": "บันทึก Google Apps Script Web App URL บนเซิร์ฟเวอร์เรียบร้อยแล้ว (ใช้งานได้กับทุกเครื่องและ LINE LIFF)"}
 
 @app.get("/api/get-webapp-url")
 async def get_webapp_url_endpoint():

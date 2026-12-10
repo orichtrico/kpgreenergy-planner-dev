@@ -89,7 +89,11 @@
         </div>
 
         <!-- Header Actions -->
-        <div class="flex items-center space-x-1.5 sm:space-x-3 shrink-0">
+        <div class="flex items-center space-x-1.5 sm:space-x-2.5 shrink-0">
+          <button onclick="openSheetAlertsModal()" id="header-sheet-alert-btn" class="hidden items-center space-x-1.5 bg-rose-600 hover:bg-rose-500 text-white font-bold px-2.5 sm:px-3 py-1.5 rounded-xl text-xs transition shadow-md border border-rose-300/60 whitespace-nowrap" title="ตรวจสอบจุดที่พิมพ์ผิดหรือข้อมูลไม่สมบูรณ์ใน Google Sheet">
+            <i data-lucide="alert-octagon" class="w-4 h-4 shrink-0 animate-pulse"></i>
+            <span id="header-sheet-alert-text">พบจุดผิดในชีต 0 จุด</span>
+          </button>
           <button onclick="openAddProjectModal()" class="inline-flex items-center space-x-1.5 bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 font-bold px-2.5 sm:px-3 py-1.5 rounded-xl text-xs sm:text-sm transition shadow-md shadow-emerald-950/40 border border-amber-300/60 whitespace-nowrap">
             <i data-lucide="plus-circle" class="w-4 h-4 text-slate-950 shrink-0"></i>
             <span class="hidden sm:inline">เพิ่มไซต์งานใหม่</span>
@@ -394,6 +398,23 @@
               <p class="text-slate-400">วันที่เสร็จจริง</p>
               <p class="font-semibold text-slate-700 mt-0.5" id="prj-act-finish">-</p>
             </div>
+          </div>
+
+          <!-- Site Google Sheet Error Alert Banner (Pinpoint Cell Alerts) -->
+          <div id="prj-sheet-alert-banner" class="hidden mt-4 p-4 bg-rose-50 border border-rose-200 rounded-2xl space-y-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center space-x-2">
+                <i data-lucide="alert-octagon" class="w-5 h-5 text-rose-600 shrink-0"></i>
+                <div>
+                  <h4 class="text-xs font-bold text-rose-900" id="prj-sheet-alert-title">ตรวจพบข้อมูลใน Google Sheet ของโครงการนี้ผิดปกติ</h4>
+                  <p class="text-[11px] text-rose-700">คลิกที่รายการด้านล่างเพื่อเลื่อนไปยังช่อง Milestone ที่เขียนผิดโดยตรง หรือแก้ไขใน Google Sheet แล้วระบบจะซิงก์อัตโนมัติใน 12 วินาที</p>
+                </div>
+              </div>
+              <button onclick="openSheetAlertsModal(currentProject ? currentProject.name : '')" class="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-semibold shrink-0 transition shadow-sm">
+                ดูทั้งหมด
+              </button>
+            </div>
+            <div id="prj-sheet-alert-list" class="space-y-1.5 max-h-44 overflow-y-auto custom-scroll pr-1"></div>
           </div>
 
           <!-- Site Issue Alert Banner -->
@@ -1246,7 +1267,7 @@
 
         <div>
           <label class="block font-semibold text-slate-700 mb-1">เลือก Milestone</label>
-          <select id="modal-milestone-select" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs focus:ring-2 focus:ring-emerald-500 font-medium"></select>
+          <select id="modal-milestone-select" onchange="onModalMilestoneSelectChange()" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs focus:ring-2 focus:ring-emerald-500 font-medium"></select>
         </div>
 
         <div>
@@ -1659,12 +1680,55 @@
     </div>
   </div>
 
+  <!-- ========================================================================= -->
+  <!-- MODAL: GOOGLE SHEET DATA QUALITY & PINPOINT CELL ERROR ALERTS -->
+  <!-- ========================================================================= -->
+  <div id="modal-sheet-alerts" class="fixed inset-0 z-50 hidden flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto">
+    <div class="bg-white rounded-3xl max-w-4xl w-full p-6 shadow-2xl border border-slate-200 relative my-6 max-h-[90vh] flex flex-col">
+      <div class="flex items-start justify-between pb-4 border-b border-slate-100 gap-3 shrink-0">
+        <div class="flex items-center space-x-3">
+          <div class="w-10 h-10 rounded-2xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+            <i data-lucide="alert-octagon" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <h3 class="font-bold text-slate-900 text-base sm:text-lg">ตรวจสอบความถูกต้องข้อมูล Google Sheet (MASTER & Progress)</h3>
+            <p class="text-xs text-slate-500">ชี้เป้าแถว คอลัมน์ และค่าที่พิมพ์ผิดใน Google Sheet แบบ 100% — เมื่อแก้ไขในชีตแล้วรายการแจ้งเตือนจะหายไปอัตโนมัติ</p>
+          </div>
+        </div>
+        <button onclick="closeSheetAlertsModal()" class="text-slate-400 hover:text-slate-600 p-1.5 rounded-xl hover:bg-slate-100">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <!-- Summary & Filter Bar -->
+      <div class="py-3 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shrink-0">
+        <div class="flex flex-wrap items-center gap-1.5 text-xs">
+          <button type="button" onclick="setSheetAlertFilter('ALL')" id="sa-filter-ALL" class="px-3 py-1.5 rounded-xl font-bold bg-slate-900 text-white transition">ทั้งหมด (<span id="sa-cnt-all">0</span>)</button>
+          <button type="button" onclick="setSheetAlertFilter('ERROR')" id="sa-filter-ERROR" class="px-3 py-1.5 rounded-xl font-semibold bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200 transition">พิมพ์ผิด/สูตรพัง (<span id="sa-cnt-err">0</span>)</button>
+          <button type="button" onclick="setSheetAlertFilter('WARNING')" id="sa-filter-WARNING" class="px-3 py-1.5 rounded-xl font-semibold bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-200 transition">วันที่สลับ/ข้อมูลไม่ครบ (<span id="sa-cnt-warn">0</span>)</button>
+          <button type="button" onclick="setSheetAlertFilter('MASTER')" id="sa-filter-MASTER" class="px-2.5 py-1.5 rounded-xl font-semibold bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 transition">แท็บ MASTER</button>
+          <button type="button" onclick="setSheetAlertFilter('Progress')" id="sa-filter-Progress" class="px-2.5 py-1.5 rounded-xl font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 transition">แท็บ Progress</button>
+        </div>
+        <div class="flex items-center gap-2">
+          <input type="text" id="sa-search-input" oninput="renderSheetAlertsModalList()" placeholder="ค้นหาชื่อไซต์ / คอลัมน์ / งาน..." class="bg-slate-50 border border-slate-300 rounded-xl px-3 py-1.5 text-xs w-full sm:w-56 focus:ring-2 focus:ring-emerald-500 focus:outline-none">
+          <button type="button" onclick="refreshData()" class="px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold shrink-0 flex items-center gap-1">
+            <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+            <span>ตรวจซ้ำ</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Alert Items List -->
+      <div id="sheet-alerts-modal-list" class="py-3 space-y-2 overflow-y-auto custom-scroll flex-1 min-h-[240px]"></div>
+    </div>
+  </div>
+
   <!-- TOAST NOTIFICATION -->
   <div id="toast" class="fixed bottom-5 right-5 z-50 hidden bg-slate-900 text-white px-4 py-3 rounded-2xl shadow-xl border border-slate-700 flex items-center space-x-3 text-xs">
     <div id="toast-icon"></div>
     <span id="toast-msg">บันทึกสำเร็จ</span>
   </div>
 
-  <script src="/static/app.js?v=20261017_v1.8.1"></script>
+  <script src="/static/app.js?v=20261210_v1.12.0"></script>
 </body>
 </html>

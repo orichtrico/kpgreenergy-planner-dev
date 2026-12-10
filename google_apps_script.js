@@ -150,16 +150,7 @@ function installedOnEdit(e) {
               }
             }
 
-            // เติม % อัตโนมัติหากกรอกวันที่แต่เว้นช่อง % ไว้
-            if (actualPct === 0) {
-              if (actualFinish) {
-                actualPct = 1.0;
-              } else if (actualStart) {
-                actualPct = 0.5;
-              }
-            }
-            
-            // ส่ง Webhook ไปอัปเดต Render ทันที
+            // ส่งค่าตามเซลล์จริงใน Google Sheet 100% (ไม่สร้างค่า 50%/100% เทียมเมื่อช่อง % ว่าง)
             notifyWebDashboard({
               action: 'sheet_edited',
               sheet: sheetName,
@@ -250,17 +241,24 @@ function formatSheetDate(val) {
   }
   const str = String(val).trim();
   if (str === '-' || str === '') return '';
+  if (/^\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}$/.test(str)) {
+    const p = str.split(/[\/\-]/);
+    let y = parseInt(p[0], 10);
+    if (y > 2400) y -= 543;
+    return `${y}-${p[1].padStart(2, '0')}-${p[2].padStart(2, '0')}`;
+  }
   const parts = str.split(/[\/\-]/);
   if (parts.length === 3) {
-    let day = parts[0].padStart(2, '0');
-    let month = parts[1].padStart(2, '0');
-    let year = parseInt(parts[2]);
+    const dayNum = parseInt(parts[0], 10);
+    const monthNum = parseInt(parts[1], 10);
+    let year = parseInt(parts[2], 10);
+    if (isNaN(dayNum) || isNaN(monthNum) || isNaN(year)) return str;
     if (year < 100) year += 2000;
     if (year > 2400) year -= 543;
-    if (parseInt(month) > 12 && parseInt(day) <= 12) {
-      const tmp = day; day = month; month = tmp;
+    if (monthNum < 1 || monthNum > 12 || dayNum < 1 || dayNum > 31) {
+      return str; // ส่งค่าดิบที่พิมพ์ผิดไปให้ระบบแจ้งเตือนตรวจจับ ไม่สลับวัน-เดือนเอง
     }
-    return `${year}-${month}-${day}`;
+    return `${year}-${String(monthNum).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
   }
   return str;
 }
@@ -279,17 +277,10 @@ function onEdit(e) {
 function doGet(e) {
   try {
     if (e && e.parameter) {
-      if (e.parameter.action === 'keep_alive') {
-        keepRenderAwake();
-        ensureKeepRenderAwakeTriggerSilent();
-        return createJsonResponse({ status: 'success', message: 'Render pinged back from Google Apps Script!' });
-      }
       if (e.parameter.action === 'update_milestone' || e.parameter.action === 'save_progress') {
         return handleUpdateMilestone(e.parameter);
       }
       if (e.parameter.action === 'get_issues') {
-        keepRenderAwake();
-        ensureKeepRenderAwakeTriggerSilent();
         return createJsonResponse({ status: 'success', issues: getAllIssuesFromSheet() });
       }
       if (e.parameter.action === 'get_photos') {
@@ -306,7 +297,6 @@ function doGet(e) {
         return createJsonResponse({ status: 'success', sheets: ss.getSheets().map(s => s.getName()) });
       }
     }
-    keepRenderAwake();
     return createJsonResponse({ status: 'success', message: 'KPGreenergy 2-Way Sync Web App is Live and Ready!' });
   } catch (err) {
     return createJsonResponse({ status: 'error', message: err.toString() });
@@ -341,8 +331,16 @@ function doPost(e) {
       return handleIssueSync(data);
     }
 
+    if (data && data.action === 'delete_issue') {
+      return handleDeleteIssue(data);
+    }
+
     if (data && (data.action === 'upload_photo' || data.action === 'save_photo')) {
       return handlePhotoUpload(data);
+    }
+
+    if (data && data.action === 'delete_photo') {
+      return handleDeletePhoto(data);
     }
 
     if (data && data.action === 'get_photos') {
@@ -429,28 +427,29 @@ function handleCreateProject(data) {
         progTargetRow = Math.max(6, progSheet.getLastRow() + 1);
       }
 
-      // Col A: BU, Col B: Empty, Col C: Order No, Col D: Name, Col E: Lot, Col F: Capacity, Col G: Installation
+      // Col A: PM, Col B: ธุรกิจ (BU), Col C: Order No, Col D: Name, Col E: Lot, Col F: Capacity, Col G: Installation
+      const existingPm = progTargetRow <= progSheet.getLastRow() ? (progSheet.getRange(progTargetRow, 1).getValue() || '') : '';
       progSheet.getRange(progTargetRow, 1, 1, 7).setValues([[
-        bu, '', orderNo, projectName, lot, capacity, installType
+        existingPm, bu, orderNo, projectName, lot, capacity, installType
       ]]);
     }
 
-    // 2. บันทึกลงในชีต MASTER (หรือ Plan)
+    // 2. บันทึกลงในชีต MASTER (ข้อมูลเริ่มที่แถว 5 เป็นต้นไป)
     let planTargetRow = -1;
     if (planSheet) {
       const lastRow = planSheet.getLastRow();
-      if (lastRow >= 6) {
-        const existingNames = planSheet.getRange(6, 3, lastRow - 5, 1).getValues();
+      if (lastRow >= 5) {
+        const existingNames = planSheet.getRange(5, 3, lastRow - 4, 1).getValues();
         for (let i = 0; i < existingNames.length; i++) {
           if (String(existingNames[i][0]).trim().toLowerCase() === projectName.toLowerCase()) {
-            planTargetRow = i + 6;
+            planTargetRow = i + 5;
             break;
           }
         }
       }
 
       if (planTargetRow === -1) {
-        planTargetRow = Math.max(6, planSheet.getLastRow() + 1);
+        planTargetRow = Math.max(5, planSheet.getLastRow() + 1);
       }
 
       // Col 1: BU, Col 2: Order No, Col 3: Name, Col 4: Lot, Col 5: Capacity, Col 6: Install, Col 7: Type Code
@@ -578,7 +577,71 @@ function handleIssueSync(data) {
 }
 
 /**
- * บันทึกข้อมูลลงเซลล์ใน Google Sheet (Ultra-Fast 30ms Execution)
+ * ลบรายการปัญหาออกจากชีต Weekly_Issues แบบ 2-Way (ไม่ให้เด้งกลับมาหลังซิงก์)
+ */
+function handleDeleteIssue(data) {
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const issueSheet = ss.getSheetByName('Weekly_Issues') || ss.getSheetByName('Issues');
+    if (!issueSheet) {
+      return createJsonResponse({ status: 'success', deleted: 0 });
+    }
+    const targetId = String(data.issue_id || data.id || '').trim();
+    if (!targetId) {
+      return createJsonResponse({ status: 'error', message: 'Missing issue_id' });
+    }
+    const lastRow = issueSheet.getLastRow();
+    let deleted = 0;
+    if (lastRow > 1) {
+      const ids = issueSheet.getRange(2, 1, lastRow - 1, 1).getValues();
+      for (let i = ids.length - 1; i >= 0; i--) {
+        if (String(ids[i][0] || '').trim() === targetId) {
+          issueSheet.deleteRow(i + 2);
+          deleted++;
+        }
+      }
+    }
+    return createJsonResponse({ status: 'success', deleted: deleted, issue_id: targetId });
+  } catch (err) {
+    return createJsonResponse({ status: 'error', message: err.toString() });
+  }
+}
+
+/**
+ * ลบข้อมูลรูปภาพออกจากชีต Project_Photos แบบ 2-Way
+ */
+function handleDeletePhoto(data) {
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const photoSheet = ss.getSheetByName('Project_Photos') || ss.getSheetByName('Photos');
+    if (!photoSheet) {
+      return createJsonResponse({ status: 'success', deleted: 0 });
+    }
+    const reqPrjId = String(data.project_id || '').trim();
+    const reqPrjName = String(data.project_name || '').trim().toLowerCase();
+    const reqSlot = parseInt(data.slot || 0, 10);
+    const lastRow = photoSheet.getLastRow();
+    let deleted = 0;
+    if (lastRow > 1 && reqSlot > 0) {
+      const rows = photoSheet.getRange(2, 1, lastRow - 1, 3).getValues();
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const rPid = String(rows[i][0] || '').trim();
+        const rName = String(rows[i][1] || '').trim().toLowerCase();
+        const rSlot = parseInt(rows[i][2], 10);
+        if (rSlot === reqSlot && ((reqPrjId && rPid === reqPrjId) || (reqPrjName && rName === reqPrjName))) {
+          photoSheet.deleteRow(i + 2);
+          deleted++;
+        }
+      }
+    }
+    return createJsonResponse({ status: 'success', deleted: deleted });
+  } catch (err) {
+    return createJsonResponse({ status: 'error', message: err.toString() });
+  }
+}
+
+/**
+ * บันทึกข้อมูลลงเซลล์ใน Google Sheet (ไม่จำกัดจำนวนแถว + รองรับล้างวันที่ + แม่นยำ 100%)
  */
 function handleUpdateMilestone(data) {
   try {
@@ -597,12 +660,14 @@ function handleUpdateMilestone(data) {
     let actualPct = parseFloat(data.actual_pct || 0);
     if (actualPct > 1.0) actualPct = actualPct / 100.0;
     
-    const actualStart = data.actual_start || '';
-    const actualFinish = data.actual_finish || '';
+    const actualStart = data.actual_start !== undefined && data.actual_start !== null ? String(data.actual_start).trim() : '';
+    const actualFinish = data.actual_finish !== undefined && data.actual_finish !== null ? String(data.actual_finish).trim() : '';
+    const hasActualStart = data.has_actual_start === true || data.actual_start !== undefined;
+    const hasActualFinish = data.has_actual_finish === true || data.actual_finish !== undefined;
 
-    // อ่านเฉพาะคอลัมน์ C (Order) และ D (Name) แถว 6 ถึง 145 (140 แถว) เพื่อความเร็วสูงสุด
-    const lastRow = Math.max(145, progSheet.getLastRow());
-    const numRows = Math.min(140, lastRow - 5);
+    // อ่านคอลัมน์ C (Order) และ D (Name) ตั้งแต่แถว 6 ถึงแถวสุดท้ายจริง (รองรับโครงการไม่จำกัดจำนวน)
+    const lastRow = Math.max(6, progSheet.getLastRow());
+    const numRows = Math.max(1, lastRow - 5);
     const rangeData = progSheet.getRange(6, 3, numRows, 2).getValues();
 
     let targetRow = -1;
@@ -616,11 +681,12 @@ function handleUpdateMilestone(data) {
         }
       }
     }
-    // 2. Match by Substring Project Name
+    // 2. Match by Whitespace-normalized Project Name
     if (targetRow === -1 && projectName) {
+      const normTarget = projectName.replace(/\s+/g, '');
       for (let i = 0; i < rangeData.length; i++) {
-        const rowName = String(rangeData[i][1] || '').trim().toLowerCase();
-        if (rowName && (rowName.includes(projectName) || projectName.includes(rowName))) {
+        const rowNorm = String(rangeData[i][1] || '').trim().toLowerCase().replace(/\s+/g, '');
+        if (rowNorm && rowNorm === normTarget) {
           targetRow = i + 6;
           break;
         }
@@ -657,32 +723,33 @@ function handleUpdateMilestone(data) {
     }
     
     if (targetCol === -1) {
-      targetCol = 8; // fallback to Milestone 0
+      return createJsonResponse({ status: 'error', message: 'ไม่พบคอลัมน์ Milestone: ' + (milestoneName || milestoneIdx) });
     }
 
-    // เขียนค่าลงเซลล์ทันทีแบบ Atomic Call (1 ครั้งแทนที่จะเป็น 3 ครั้ง เพื่อความเร็วสูงสุดและป้องกันข้อมูลขาดตอน)
+    // เขียนค่าลงเซลล์แบบ Atomic Call (รองรับทั้งการอัปเดตและการล้างค่าวันที่ให้ว่างได้จริง)
     const currentCells = progSheet.getRange(targetRow, targetCol, 1, 3).getValues()[0];
-    const newStart = actualStart || currentCells[0];
-    let newFinish = actualFinish || currentCells[1];
+    const newStart = hasActualStart ? actualStart : currentCells[0];
+    let newFinish = hasActualFinish ? actualFinish : currentCells[1];
     if (actualPct < 1.0) {
       newFinish = ''; // เคลียร์วันเสร็จสิ้นหากความคืบหน้ายังไม่ถึง 100%
-    } else if (!newFinish) {
-      newFinish = Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd');
     }
     progSheet.getRange(targetRow, targetCol, 1, 3).setValues([[newStart, newFinish, actualPct]]);
 
-    // หากมีการระบุ planned_finish หรือ planned_start ให้อัปเดตลงชีต MASTER โดยค้นหาแถวที่ตรงกับชื่อโครงการใน MASTER (แถว 5 เป็นต้นไป)
-    if (data.planned_start || data.planned_finish) {
+    // หากมีการระบุ planned_finish หรือ planned_start ให้อัปเดตลงชีต MASTER โดยค้นหาแถวที่ตรงกับชื่อโครงการใน MASTER (แถว 5 ถึงแถวสุดท้ายจริง)
+    const hasPlanStart = data.has_planned_start === true || (data.planned_start !== undefined && data.planned_start !== '');
+    const hasPlanFinish = data.has_planned_finish === true || (data.planned_finish !== undefined && data.planned_finish !== '');
+    if (hasPlanStart || hasPlanFinish) {
       const planSheet = ss.getSheetByName('MASTER') || findPlanSheet(ss);
       if (planSheet && targetCol > 0) {
-        const mLastRow = Math.max(145, planSheet.getLastRow());
-        const mNumRows = Math.min(145, mLastRow - 4);
+        const mLastRow = Math.max(5, planSheet.getLastRow());
+        const mNumRows = Math.max(1, mLastRow - 4);
         const mRangeData = planSheet.getRange(5, 2, mNumRows, 2).getValues(); // Col B = Order, Col C = Name
         let masterRow = -1;
         if (projectName) {
+          const normTarget = projectName.replace(/\s+/g, '');
           for (let i = 0; i < mRangeData.length; i++) {
             const rName = String(mRangeData[i][1] || '').trim().toLowerCase();
-            if (rName && rName === projectName) {
+            if (rName && (rName === projectName || rName.replace(/\s+/g, '') === normTarget)) {
               masterRow = i + 5;
               break;
             }
@@ -699,8 +766,8 @@ function handleUpdateMilestone(data) {
         }
         if (masterRow > 0) {
           const planCells = planSheet.getRange(masterRow, targetCol, 1, 2).getValues()[0];
-          const pStart = data.planned_start || planCells[0];
-          const pFinish = data.planned_finish || planCells[1];
+          const pStart = hasPlanStart ? String(data.planned_start || '').trim() : planCells[0];
+          const pFinish = hasPlanFinish ? String(data.planned_finish || '').trim() : planCells[1];
           planSheet.getRange(masterRow, targetCol, 1, 2).setValues([[pStart, pFinish]]);
         }
       }
@@ -992,88 +1059,50 @@ function testDrivePhotoUpload() {
 
 /**
  * =========================================================================
- * ⏰ ระบบป้องกันเว็บ Render หลับอัตโนมัติ (Keep Render Awake 24/7 ฟรี)
+ * ⚡ จัดการทริกเกอร์ Real-Time Sync (MASTER & Progress) และล้างตัวกันหลับเก่า
  * =========================================================================
- * วิธีเปิดใช้งานง่ายที่สุด (คลิกเดียวจบ):
- * 1. เลือกฟังก์ชัน "setupKeepRenderAwakeTrigger" จากเมนูด้านบนใน Apps Script แล้วกด "เรียกใช้" (Run) 1 ครั้ง
- *    (หรือกดจากเมนู "⚡ KPGreenergy Sync" บนแถบเมนูของ Google Sheet ก็ได้)
- * 2. ระบบจะสร้างทริกเกอร์เวลาให้ยิงปลุกเว็บทุกๆ 10 นาทีโดยอัตโนมัติ ทำให้ Render ไม่เข้าโหมด Sleep อีกเลย!
  */
-function keepRenderAwake() {
-  if (!WEBHOOK_DASHBOARD_URL || WEBHOOK_DASHBOARD_URL.includes('your-dashboard')) return;
-  const pingUrl = WEBHOOK_DASHBOARD_URL.replace(/\/api\/webhook\/?$/, '/api/live-status') + '?keepalive=' + new Date().getTime();
-  try {
-    const res = UrlFetchApp.fetch(pingUrl, {
-      method: 'get',
-      muteHttpExceptions: true
-    });
-    Logger.log('⏰ [KeepRenderAwake] Pinged ' + pingUrl + ' -> HTTP ' + res.getResponseCode());
-  } catch (err) {
-    Logger.log('⚠️ [KeepRenderAwake] Ping error: ' + err);
-  }
-}
 
 /**
- * ตรวจสอบและสร้าง Trigger ปลุกเว็บ Render ทุก 10 นาทีให้อัตโนมัติหากยังไม่มี
+ * กด Run ฟังก์ชันนี้ 1 ครั้ง เพื่อเปิดระบบซิงก์เรียลไทม์ (installedOnEdit)
+ * และลบทริกเกอร์กัน Render หลับ (keepRenderAwake) ที่อาจค้างอยู่ออกทั้งหมด
  */
-function ensureKeepRenderAwakeTriggerSilent() {
-  try {
-    const triggers = ScriptApp.getProjectTriggers();
-    let hasKeepAlive = false;
-    let hasOnEdit = false;
-    for (let i = 0; i < triggers.length; i++) {
-      if (triggers[i].getHandlerFunction() === 'keepRenderAwake') hasKeepAlive = true;
-      if (triggers[i].getHandlerFunction() === 'installedOnEdit') hasOnEdit = true;
-    }
-    if (!hasKeepAlive) {
-      ScriptApp.newTrigger('keepRenderAwake').timeBased().everyMinutes(10).create();
-    }
-    if (!hasOnEdit) {
-      const ss = SpreadsheetApp.getActiveSpreadsheet();
-      if (ss) {
-        ScriptApp.newTrigger('installedOnEdit').forSpreadsheet(ss).onEdit().create();
-      }
-    }
-  } catch (e) {}
-}
-
-/**
- * กด Run ฟังก์ชันนี้เพียง 1 ครั้ง ระบบจะตั้งเวลาปลุกเว็บ Render ทุกๆ 10 นาที + เปิดซิงก์เรียลไทม์ (OnEdit) ให้อัตโนมัติ
- */
-function setupKeepRenderAwakeTrigger() {
+function setupRealtimeSyncTrigger() {
   const triggers = ScriptApp.getProjectTriggers();
   let hasOnEdit = false;
+  let removedKeepAlive = 0;
+
   for (let i = 0; i < triggers.length; i++) {
-    if (triggers[i].getHandlerFunction() === 'keepRenderAwake') {
+    const fn = triggers[i].getHandlerFunction();
+    if (fn === 'keepRenderAwake') {
       ScriptApp.deleteTrigger(triggers[i]);
-    }
-    if (triggers[i].getHandlerFunction() === 'installedOnEdit') {
+      removedKeepAlive++;
+    } else if (fn === 'installedOnEdit') {
       hasOnEdit = true;
     }
   }
-  ScriptApp.newTrigger('keepRenderAwake')
-    .timeBased()
-    .everyMinutes(10)
-    .create();
+
   if (!hasOnEdit) {
-    try {
-      const ss = SpreadsheetApp.getActiveSpreadsheet();
-      if (ss) {
-        ScriptApp.newTrigger('installedOnEdit').forSpreadsheet(ss).onEdit().create();
-      }
-    } catch (e) {}
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (ss) {
+      ScriptApp.newTrigger('installedOnEdit').forSpreadsheet(ss).onEdit().create();
+    }
   }
-  keepRenderAwake();
-  Logger.log('✅ ตั้งเวลาปลุกเว็บ Render ทุกๆ 10 นาที + เปิดซิงก์เรียลไทม์ (MASTER & Progress) เรียบร้อยแล้ว!');
+
+  Logger.log('✅ เปิดซิงก์เรียลไทม์ (MASTER & Progress) เรียบร้อยแล้ว (ลบ KeepRenderAwake เก่าออก ' + removedKeepAlive + ' รายการ)');
   try {
-    SpreadsheetApp.getActiveSpreadsheet().toast('ตั้งเวลาปลุกเว็บ Render ทุก 10 นาที + ซิงก์เรียลไทม์เรียบร้อยแล้ว!', '✅ ระบบซิงก์พร้อมทำงาน', 6);
+    SpreadsheetApp.getActiveSpreadsheet().toast(
+      'เปิดซิงก์เรียลไทม์ (MASTER & Progress) เรียบร้อยแล้ว (ลบตัวกันหลับเก่า ' + removedKeepAlive + ' รายการ)',
+      '✅ ระบบซิงก์พร้อมทำงาน',
+      6
+    );
   } catch (e) {}
 }
 
 /**
- * ใช้สำหรับยกเลิกทริกเกอร์ปลุกเว็บ (หากต้องการหยุดใช้งานชั่วคราว)
+ * ใช้สำหรับลบทริกเกอร์กัน Render หลับ (keepRenderAwake) ที่ค้างอยู่ใน Google Sheet
  */
-function stopKeepRenderAwakeTrigger() {
+function removeOldKeepAliveTriggers() {
   const triggers = ScriptApp.getProjectTriggers();
   let removed = 0;
   for (let i = 0; i < triggers.length; i++) {
@@ -1082,9 +1111,13 @@ function stopKeepRenderAwakeTrigger() {
       removed++;
     }
   }
-  Logger.log('🛑 ยกเลิกทริกเกอร์ KeepRenderAwake จำนวน ' + removed + ' รายการเรียบร้อยแล้ว');
+  Logger.log('🛑 ลบทริกเกอร์ KeepRenderAwake จำนวน ' + removed + ' รายการเรียบร้อยแล้ว');
   try {
-    SpreadsheetApp.getActiveSpreadsheet().toast('ยกเลิกการปลุกเว็บอัตโนมัติเรียบร้อยแล้ว', '🛑 ปิดโหมด Keep-Alive', 5);
+    SpreadsheetApp.getActiveSpreadsheet().toast(
+      'ลบทริกเกอร์กัน Render หลับเรียบร้อยแล้ว (' + removed + ' รายการ)',
+      '🛑 ยกเลิกตัวกันหลับสำเร็จ',
+      5
+    );
   } catch (e) {}
 }
 
@@ -1095,10 +1128,9 @@ function onOpen() {
   try {
     SpreadsheetApp.getUi()
       .createMenu('⚡ KPGreenergy Sync')
-      .addItem('⏰ เปิดระบบป้องกันเว็บ Render หลับ (ทุก 10 นาที)', 'setupKeepRenderAwakeTrigger')
-      .addItem('⚡ ทดสอบปลุกเว็บ Render ทันที (Ping Now)', 'keepRenderAwake')
+      .addItem('⚡ เปิดซิงก์เรียลไทม์ (MASTER & Progress)', 'setupRealtimeSyncTrigger')
       .addSeparator()
-      .addItem('🛑 ปิดระบบป้องกันเว็บ Render หลับ', 'stopKeepRenderAwakeTrigger')
+      .addItem('🛑 ลบทริกเกอร์กัน Render หลับที่ค้างอยู่', 'removeOldKeepAliveTriggers')
       .addToUi();
   } catch (e) {}
 }

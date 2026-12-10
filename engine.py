@@ -2,7 +2,7 @@ import os
 import json
 import time
 import openpyxl
-from datetime import datetime, date, timedelta
+from datetime import datetime, date, timedelta, timezone
 from typing import Dict, List, Any, Optional
 
 EXCEL_PATH = os.environ.get('EXCEL_PATH', os.path.join(os.path.dirname(__file__), 'Weekly Progress R2.xlsx'))
@@ -13,6 +13,28 @@ DEFAULT_WEBAPP_URL = os.environ.get(
     'DEFAULT_WEBAPP_URL',
     'https://script.google.com/macros/s/AKfycbx139TsQvyxZslZKF0wmHRI0EuXWaRVaU0Vt5TthJvyWevkMCZ57S_alqHTOgELQEMs4A/exec'
 )
+
+# Standard Thailand Timezone (UTC+7, Asia/Bangkok) for 100% consistent daily calculations on any cloud server
+BKK_TZ = timezone(timedelta(hours=7))
+
+def bkk_now() -> datetime:
+    return datetime.now(BKK_TZ)
+
+def bkk_today() -> date:
+    return datetime.now(BKK_TZ).date()
+
+def col_index_to_letter(idx0: int) -> str:
+    """Converts 0-based column index to Excel/Google Sheet column letters (0 -> A, 25 -> Z, 26 -> AA)."""
+    n = int(idx0) + 1
+    letters = ""
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        letters = chr(65 + rem) + letters
+    return letters
+
+def is_sheet_error_token(val_str: str) -> bool:
+    u = str(val_str or "").strip().upper()
+    return any(tok in u for tok in ("#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#N/A", "#NUM!", "#ERROR!", "ERR:"))
 
 def format_date(dt):
     if dt is None or dt == "-" or dt == "":
@@ -27,6 +49,11 @@ def format_date(dt):
     return None
 
 def parse_date(d_str):
+    """
+    Strictly parses dates using ISO (YYYY-MM-DD) or Thai/UK Day-First (DD/MM/YYYY, DD/MM/YY).
+    Intentionally excludes MM/DD/YYYY fallback so typos like '10/25/2026' or '29/2/2026' are flagged as errors
+    instead of being silently misinterpreted.
+    """
     if not d_str or d_str in ("-", "", "None"):
         return None
     if isinstance(d_str, (datetime, date)):
@@ -35,18 +62,48 @@ def parse_date(d_str):
         return d_str
     if isinstance(d_str, str):
         clean_str = d_str.strip()
-        for fmt in ('%Y-%m-%d', '%Y/%m/%d', '%d/%m/%Y', '%d/%m/%y', '%m/%d/%Y', '%m/%d/%y', 
+        if not clean_str or clean_str in ("-", "None") or is_sheet_error_token(clean_str):
+            return None
+        for fmt in ('%Y-%m-%d', '%Y/%m/%d', '%d/%m/%Y', '%d/%m/%y',
                     '%d-%m-%Y', '%d-%m-%y', '%Y-%m-%d %H:%M:%S'):
             try:
                 res_date = datetime.strptime(clean_str, fmt).date()
-                if res_date.year > 2400:  # Buddhist era year (e.g. 2568 -> 2025)
+                if 2400 < res_date.year <= 2600:  # Buddhist era year (e.g. 2568 -> 2025)
                     res_date = res_date.replace(year=res_date.year - 543)
-                elif res_date.year < 1000:  # Typo correction (e.g. 0206 -> 2026)
-                    res_date = res_date.replace(year=2026 if res_date.year in (206, 26) else res_date.year + 2000)
+                if res_date.year < 2020 or res_date.year > 2035:
+                    return None
                 return res_date
             except ValueError:
                 pass
     return None
+
+def validate_strict_pct_cell(raw_str: str):
+    """
+    Validates a percentage cell from Google Sheet strictly.
+    Returns (parsed_float_0_to_1, error_code_or_None, error_detail_or_None).
+    """
+    s = str(raw_str or "").strip()
+    if not s or s in ("-", "None"):
+        return 0.0, None, None
+    if is_sheet_error_token(s):
+        return 0.0, "FORMULA_ERROR", f"สูตรในชีตผิดพลาด ({s})"
+    has_pct = "%" in s
+    if s.count("%") > 1:
+        return 0.0, "INVALID_NUMBER", f"เครื่องหมาย % ซ้ำ ({s})"
+    clean = s.replace("%", "").replace(" ", "").strip()
+    if "," in clean and "." not in clean:
+        clean = clean.replace(",", ".")
+    elif "," in clean and "." in clean:
+        clean = clean.replace(",", "")
+    try:
+        v = float(clean)
+    except (ValueError, TypeError):
+        return 0.0, "INVALID_NUMBER", f"ไม่ใช่ตัวเลขที่ถูกต้อง ({s})"
+    pct_100 = v if (has_pct or abs(v) > 1.0001) else (v * 100.0)
+    if pct_100 < -0.001 or pct_100 > 100.01:
+        clamped = max(0.0, min(1.0, pct_100 / 100.0))
+        return clamped, "PERCENT_OUT_OF_RANGE", f"ค่าเปอร์เซ็นต์เกินช่วง 0-100% ({s})"
+    return max(0.0, min(1.0, pct_100 / 100.0)), None, None
 
 def safe_parse_progress_pct(val, fallback: float = 0.0) -> float:
     """
@@ -99,6 +156,8 @@ class ProjectEngine:
         self.issues = []
         self.photos_path = os.path.join(os.path.dirname(cache_path), 'photos_cache.json')
         self.photos = {}
+        self.sheet_alerts = []
+        self.last_metrics_date = ''
         
         # Load from cache first
         if not self.load_from_cache():
@@ -109,6 +168,19 @@ class ProjectEngine:
                 print(f"[Engine Warning] Neither valid cache nor Excel file found.")
         self.load_issues_cache()
         self.load_photos_cache()
+
+    def ensure_daily_metrics_fresh(self) -> bool:
+        """
+        Ensures planned_progress_pct, variance_pct, status, and S-Curves are always 100% recalculated
+        for today's Thailand date (UTC+7), even for projects whose cells were not edited today.
+        """
+        today_str = bkk_today().strftime('%Y-%m-%d')
+        if self.last_metrics_date == today_str:
+            return False
+        for prj in self.all_projects:
+            self.recalculate_project_metrics(prj)
+        self.last_metrics_date = today_str
+        return True
 
     def load_from_cache(self) -> bool:
         # Try primary cache
@@ -124,10 +196,14 @@ class ProjectEngine:
                         self.milestone_names = data.get('milestone_names', [])
                         self.milestone_categories = data.get('milestone_categories', {})
                         self.google_sheet_webapp_url = data.get('google_sheet_webapp_url') or DEFAULT_WEBAPP_URL
+                        self.sheet_alerts = data.get('sheet_alerts', [])
+                        self.last_metrics_date = data.get('last_metrics_date', '')
                         self.all_projects = projects
                         self.projects_dict = {p['id']: p for p in self.all_projects}
                         self.active_projects = [p for p in self.all_projects if not self.is_cc_project(p)]
                         self.projects = self.active_projects
+                        if self.ensure_daily_metrics_fresh():
+                            self.save_to_cache()
                         print(f"[Fast Engine] Loaded {len(self.all_projects)} total projects ({len(self.active_projects)} active projects) successfully from {os.path.basename(path)}.")
                         return True
                 except Exception as e:
@@ -146,7 +222,9 @@ class ProjectEngine:
                 'milestone_names': self.milestone_names,
                 'milestone_categories': self.milestone_categories,
                 'projects': self.all_projects,
-                'google_sheet_webapp_url': self.google_sheet_webapp_url
+                'google_sheet_webapp_url': self.google_sheet_webapp_url,
+                'sheet_alerts': self.sheet_alerts,
+                'last_metrics_date': self.last_metrics_date or bkk_today().strftime('%Y-%m-%d')
             }
             tmp_path = self.cache_path + '.tmp'
             with open(tmp_path, 'w', encoding='utf-8') as f:
@@ -380,7 +458,7 @@ class ProjectEngine:
                     "status": "COMPLETED" if act_pct >= 1.0 else ("IN_PROGRESS" if act_pct > 0 else "PENDING")
                 })
 
-            today = date.today()
+            today = bkk_today()
             total_planned_progress_today = 0.0
             for m in milestones:
                 p_s = parse_date(m["planned_start"])
@@ -475,36 +553,43 @@ class ProjectEngine:
         weekly_planned = [0.0] * num_weeks
         weekly_actual = [0.0] * num_weeks
         
+        today = bkk_today()
         for m in milestones:
             w = m["weight"]
             if w <= 0:
                 continue
             ps = parse_date(m.get("planned_start"))
             pf = parse_date(m.get("planned_finish"))
-            if not ps or not pf:
-                continue
-            
-            covered_indices = []
-            for i, w_monday in enumerate(weeks):
-                w_sunday = w_monday + timedelta(days=6)
-                if not (pf < w_monday or ps > w_sunday):
-                    covered_indices.append(i)
-            
-            if covered_indices:
-                w_inc = w / len(covered_indices)
-                for i in covered_indices:
-                    weekly_planned[i] += w_inc
+            if ps and pf:
+                eff_ps, eff_pf = (ps, pf) if ps <= pf else (pf, ps)
+                covered_indices = []
+                for i, w_monday in enumerate(weeks):
+                    w_sunday = w_monday + timedelta(days=6)
+                    if not (eff_pf < w_monday or eff_ps > w_sunday):
+                        covered_indices.append(i)
+                
+                if covered_indices:
+                    w_inc = w / len(covered_indices)
+                    for i in covered_indices:
+                        weekly_planned[i] += w_inc
 
             act_pct = m.get("actual_pct", 0.0)
             if act_pct > 0:
                 act_w = act_pct * w
-                as_d = parse_date(m.get("actual_start")) or ps
-                af_d = parse_date(m.get("actual_finish")) or date.today()
+                as_d = parse_date(m.get("actual_start")) or ps or today
+                raw_af = parse_date(m.get("actual_finish"))
+                if raw_af:
+                    af_d = raw_af
+                elif act_pct >= 1.0 and pf:
+                    af_d = max(as_d, pf)
+                else:
+                    af_d = today
+                eff_as, eff_af = (as_d, af_d) if as_d <= af_d else (af_d, as_d)
                 
                 act_covered_indices = []
                 for i, w_monday in enumerate(weeks):
                     w_sunday = w_monday + timedelta(days=6)
-                    if not (af_d < w_monday or as_d > w_sunday):
+                    if not (eff_af < w_monday or eff_as > w_sunday):
                         act_covered_indices.append(i)
                 
                 if act_covered_indices:
@@ -516,13 +601,12 @@ class ProjectEngine:
         actual_cum = []
         cum_p = 0.0
         cum_a = 0.0
-        today = date.today()
         
         for i, w_monday in enumerate(weeks):
             cum_p += weekly_planned[i] * 100.0
             planned_cum.append(round(min(100.0, cum_p), 2))
             
-            if w_monday <= today + timedelta(days=7):
+            if w_monday <= today:
                 cum_a += weekly_actual[i] * 100.0
                 actual_cum.append(round(min(100.0, cum_a), 2))
             else:
@@ -600,23 +684,24 @@ class ProjectEngine:
 
     def calculate_planned_progress_today(self, milestones: list) -> float:
         """
-        Calculates the expected cumulative planned progress percentage as of today
+        Calculates the expected cumulative planned progress percentage as of today (Thailand UTC+7)
         based on the milestone schedule and weights.
         """
-        today = date.today()
+        today = bkk_today()
         total_planned = 0.0
         for m in milestones:
             p_s = parse_date(m.get("planned_start"))
             p_f = parse_date(m.get("planned_finish"))
             w = m.get("weight", 0.0)
             if p_s and p_f and w > 0:
-                if today >= p_f:
+                eff_s, eff_f = (p_s, p_f) if p_s <= p_f else (p_f, p_s)
+                if today >= eff_f:
                     total_planned += w
-                elif today <= p_s:
+                elif today <= eff_s:
                     total_planned += 0.0
                 else:
-                    total_days = (p_f - p_s).days or 1
-                    elapsed_days = (today - p_s).days
+                    total_days = (eff_f - eff_s).days or 1
+                    elapsed_days = (today - eff_s).days
                     pct = min(1.0, max(0.0, elapsed_days / total_days))
                     total_planned += pct * w
         return round(min(100.0, total_planned * 100.0), 2)
@@ -727,7 +812,7 @@ class ProjectEngine:
         planned_start_str = data.get("planned_start")
         planned_finish_str = data.get("planned_finish")
 
-        p_s_date = parse_date(planned_start_str) or date.today()
+        p_s_date = parse_date(planned_start_str) or bkk_today()
         p_f_date = parse_date(planned_finish_str) or (p_s_date + timedelta(days=90))
         if p_f_date <= p_s_date:
             p_f_date = p_s_date + timedelta(days=90)
@@ -833,6 +918,9 @@ class ProjectEngine:
             "variance_pct": variance,
             "status": status,
             "status_th": status_th,
+            "created_at_ts": time.time(),
+            "sheet_alerts": [],
+            "sheet_alert_count": 0,
             "milestones": milestones
         }
 
@@ -906,7 +994,7 @@ class ProjectEngine:
                 d = parse_date(m.get("actual_finish"))
                 if d:
                     finish_dates.append(d)
-            prj["actual_finish"] = max(finish_dates).strftime('%Y-%m-%d') if finish_dates else date.today().strftime('%Y-%m-%d')
+            prj["actual_finish"] = max(finish_dates).strftime('%Y-%m-%d') if finish_dates else None
         else:
             prj["actual_finish"] = None
             
@@ -960,7 +1048,7 @@ class ProjectEngine:
                 target_m["planned_start"] = None
             else:
                 d = parse_date(ps_clean)
-                target_m["planned_start"] = d.strftime('%Y-%m-%d') if d else ps_clean
+                target_m["planned_start"] = d.strftime('%Y-%m-%d') if d else None
 
         if planned_finish is not None:
             pf_clean = str(planned_finish).strip()
@@ -968,12 +1056,12 @@ class ProjectEngine:
                 target_m["planned_finish"] = None
             else:
                 d = parse_date(pf_clean)
-                target_m["planned_finish"] = d.strftime('%Y-%m-%d') if d else pf_clean
+                target_m["planned_finish"] = d.strftime('%Y-%m-%d') if d else None
 
         if weight is not None:
             target_m["weight"] = round(max(0.0, min(1.0, float(weight))), 6)
 
-        # Update Actual fields if provided
+        # Update Actual fields strictly without inventing hidden percentages
         if actual_pct is not None or actual_start is not None or actual_finish is not None:
             cur_pct = target_m.get("actual_pct", 0.0) if actual_pct is None else float(actual_pct)
             if actual_start is not None:
@@ -982,24 +1070,21 @@ class ProjectEngine:
                     target_m["actual_start"] = None
                 else:
                     d = parse_date(as_clean)
-                    target_m["actual_start"] = d.strftime('%Y-%m-%d') if d else as_clean
-
-            if cur_pct == 0.0:
-                if actual_finish and str(actual_finish).strip() not in ("", "-", "None"):
-                    cur_pct = 1.0
-                elif target_m.get("actual_start"):
-                    cur_pct = 0.5
+                    target_m["actual_start"] = d.strftime('%Y-%m-%d') if d else None
                     
             target_m["actual_pct"] = max(0.0, min(1.0, cur_pct))
+            if target_m["actual_pct"] == 0.0 and actual_start is not None and str(actual_start).strip() == "":
+                target_m["actual_start"] = None
             
             # User Rule: If actual_pct < 100%, do not display/keep finish date
             if target_m["actual_pct"] >= 1.0:
-                af_clean = str(actual_finish).strip() if actual_finish else ""
-                if af_clean and af_clean not in ("", "-", "None"):
-                    d = parse_date(af_clean)
-                    target_m["actual_finish"] = d.strftime('%Y-%m-%d') if d else af_clean
-                else:
-                    target_m["actual_finish"] = target_m.get("actual_finish") or date.today().strftime('%Y-%m-%d')
+                if actual_finish is not None:
+                    af_clean = str(actual_finish).strip()
+                    if af_clean and af_clean not in ("", "-", "None"):
+                        d = parse_date(af_clean)
+                        target_m["actual_finish"] = d.strftime('%Y-%m-%d') if d else None
+                    else:
+                        target_m["actual_finish"] = None
             else:
                 target_m["actual_finish"] = None
                 
@@ -1093,9 +1178,9 @@ class ProjectEngine:
     def sync_from_google_sheet_csv(self, sheet_id: str = DEFAULT_SHEET_ID, gid: str = '669434805', master_gid: str = '283366816') -> int:
         """
         Directly fetches BOTH:
-          1. Tab 'MASTER' (gid=283366816) -> Single Source of Truth for Per-Site Plan (Planned Start, Planned Finish, Weight %, Lot, Capacity, Installation, Type, BU)
-          2. Tab 'Progress' (gid=669434805) -> Single Source of Truth for Per-Site Actuals (Actual Start, Actual Finish, Actual %)
-        Optimized with in-memory diff checking so only modified projects trigger recalculation and cache write.
+          1. Tab 'MASTER' (gid=283366816) -> 100% Single Source of Truth for Per-Site Plan (Planned Start, Planned Finish, Weight %, Lot, Capacity, Installation, Type, BU)
+          2. Tab 'Progress' (gid=669434805) -> 100% Single Source of Truth for Per-Site Actuals (Actual Start, Actual Finish, Actual %)
+        Zero fabricated dates or percentages. Detects all cell-level Google Sheet typos/anomalies and records pinpoint alerts.
         """
         import urllib.request
         import csv
@@ -1103,6 +1188,44 @@ class ProjectEngine:
 
         changed_projects = set()
         sheet_project_names = set()
+        master_active_names = {}
+        progress_seen_names = set()
+
+        # Per-project & per-milestone sheet alerts collected during this live sync pass
+        new_prj_alerts_map: Dict[str, List[Dict[str, Any]]] = {}
+        new_ms_alerts_map: Dict[str, Dict[int, List[Dict[str, Any]]]] = {}
+
+        def _record_alert(prj_obj: dict, m_idx_opt: Optional[int], m_name_str: str,
+                          sheet_tab: str, row_num: int, col_ref: str, cell_ref: str,
+                          severity: str, code: str, field: str, field_th: str,
+                          raw_value: str, message: str):
+            if self.is_cc_project(prj_obj):
+                return
+            pid = prj_obj["id"]
+            alert_item = {
+                "id": f"{sheet_tab}:{cell_ref}:{code}",
+                "severity": severity,
+                "code": code,
+                "sheet": sheet_tab,
+                "row": row_num,
+                "col": col_ref,
+                "cell": cell_ref,
+                "project_id": pid,
+                "project_name": prj_obj.get("name", ""),
+                "lot": prj_obj.get("lot", ""),
+                "milestone_index": m_idx_opt,
+                "milestone_name": m_name_str,
+                "field": field,
+                "field_th": field_th,
+                "raw_value": str(raw_value or ""),
+                "message": message
+            }
+            new_prj_alerts_map.setdefault(pid, []).append(alert_item)
+            if m_idx_opt is not None:
+                new_ms_alerts_map.setdefault(pid, {}).setdefault(m_idx_opt, []).append(alert_item)
+
+        # Ensure daily % Plan recalculation when crossing midnight Thailand time (UTC+7)
+        daily_refreshed = self.ensure_daily_metrics_fresh()
 
         # =====================================================================
         # PART 1: SYNC PLAN STRICTLY FROM TAB 'MASTER' (gid=283366816)
@@ -1121,13 +1244,15 @@ class ProjectEngine:
             # In MASTER tab, project rows start at index 4 (Row 5 in Sheet)
             for r_idx in range(4, len(master_rows)):
                 row = master_rows[r_idx]
+                row_num = r_idx + 1
                 if len(row) < 7:
                     continue
                 bu_str = row[0].strip() or "ทั่วไป"
                 order_str = row[1].strip()
                 name_str = row[2].strip()
                 lot_str = row[3].strip() or "Lot 1"
-                cap_raw = row[4].strip().replace(',', '')
+                cap_cell_raw = row[4].strip()
+                cap_raw = cap_cell_raw.replace(',', '')
                 inst_str = row[5].strip() or "Solar Rooftop"
                 type_raw = row[6].strip()
 
@@ -1137,10 +1262,14 @@ class ProjectEngine:
                 sheet_project_names.add(name_str.lower())
                 sheet_project_names.add("".join(name_str.lower().split()))
 
+                cap_invalid = False
                 try:
                     cap_val = round(float(cap_raw), 2) if cap_raw else 0.0
+                    if cap_val <= 0:
+                        cap_invalid = True
                 except:
                     cap_val = 0.0
+                    cap_invalid = True
 
                 try:
                     type_val = int(float(type_raw)) if type_raw else 1
@@ -1190,35 +1319,108 @@ class ProjectEngine:
                     target_prj["type_code"] = type_val
                     prj_changed = True
 
+                if not self.is_cc_project(target_prj):
+                    master_active_names["".join(name_str.lower().split())] = (target_prj, row_num)
+
+                if cap_invalid:
+                    _record_alert(
+                        target_prj, None, "", "MASTER", row_num, "E", f"E{row_num}",
+                        "error", "INVALID_CAPACITY", "capacity_kwp", "กำลังผลิต (Capacity)",
+                        cap_cell_raw, f"ค่า Capacity ในชีต MASTER ช่อง E{row_num} ไม่ถูกต้อง ('{cap_cell_raw}')"
+                    )
+
                 # Sync all 33 Milestones' Planned Start, Planned Finish, and Weight % strictly from MASTER
                 milestones = target_prj.get("milestones", [])
+                weight_sum = 0.0
                 for m_idx in range(min(len(milestones), 33)):
                     col_base = 7 + (m_idx * 3)
                     if col_base + 2 >= len(row):
                         break
                     m = milestones[m_idx]
-
-                    # Check if this milestone's plan is currently being written by Web App (12s window)
-                    if getattr(self, "sync_manager", None) and self.sync_manager.is_milestone_protected(target_prj["id"], m.get("name", "")):
-                        continue
+                    m_title = m.get("name", f"Milestone {m_idx + 1}")
+                    col_ps = col_index_to_letter(col_base)
+                    col_pf = col_index_to_letter(col_base + 1)
+                    col_pw = col_index_to_letter(col_base + 2)
 
                     raw_ps = row[col_base].strip()
                     raw_pf = row[col_base + 1].strip()
                     raw_pw = row[col_base + 2].strip()
 
+                    # Validate Planned Start
+                    d_ps = None
                     new_ps = None
                     if raw_ps and raw_ps not in ('-', 'None', ''):
-                        d_ps = parse_date(raw_ps)
-                        new_ps = d_ps.strftime('%Y-%m-%d') if d_ps else None
+                        if is_sheet_error_token(raw_ps):
+                            _record_alert(
+                                target_prj, m_idx, m_title, "MASTER", row_num, col_ps, f"{col_ps}{row_num}",
+                                "error", "FORMULA_ERROR", "planned_start", "วันเริ่มตามแผน",
+                                raw_ps, f"สูตรผิดพลาดในชีต MASTER ช่อง {col_ps}{row_num} ('{raw_ps}')"
+                            )
+                        else:
+                            d_ps = parse_date(raw_ps)
+                            if d_ps:
+                                new_ps = d_ps.strftime('%Y-%m-%d')
+                            else:
+                                _record_alert(
+                                    target_prj, m_idx, m_title, "MASTER", row_num, col_ps, f"{col_ps}{row_num}",
+                                    "error", "INVALID_DATE", "planned_start", "วันเริ่มตามแผน",
+                                    raw_ps, f"พิมพ์วันเริ่มตามแผนผิดรูปแบบในชีต MASTER ช่อง {col_ps}{row_num}: '{raw_ps}'"
+                                )
 
+                    # Validate Planned Finish
+                    d_pf = None
                     new_pf = None
                     if raw_pf and raw_pf not in ('-', 'None', ''):
-                        d_pf = parse_date(raw_pf)
-                        new_pf = d_pf.strftime('%Y-%m-%d') if d_pf else None
+                        if is_sheet_error_token(raw_pf):
+                            _record_alert(
+                                target_prj, m_idx, m_title, "MASTER", row_num, col_pf, f"{col_pf}{row_num}",
+                                "error", "FORMULA_ERROR", "planned_finish", "วันเสร็จตามแผน",
+                                raw_pf, f"สูตรผิดพลาดในชีต MASTER ช่อง {col_pf}{row_num} ('{raw_pf}')"
+                            )
+                        else:
+                            d_pf = parse_date(raw_pf)
+                            if d_pf:
+                                new_pf = d_pf.strftime('%Y-%m-%d')
+                            else:
+                                _record_alert(
+                                    target_prj, m_idx, m_title, "MASTER", row_num, col_pf, f"{col_pf}{row_num}",
+                                    "error", "INVALID_DATE", "planned_finish", "วันเสร็จตามแผน",
+                                    raw_pf, f"พิมพ์วันเสร็จตามแผนผิดรูปแบบในชีต MASTER ช่อง {col_pf}{row_num}: '{raw_pf}'"
+                                )
 
+                    if d_ps and d_pf and d_pf < d_ps:
+                        _record_alert(
+                            target_prj, m_idx, m_title, "MASTER", row_num, f"{col_ps}-{col_pf}", f"{col_ps}{row_num}:{col_pf}{row_num}",
+                            "warning", "DATE_ORDER_ERROR", "planned_finish", "ลำดับวันแผนงาน",
+                            f"{raw_ps} → {raw_pf}",
+                            f"วันเสร็จตามแผน ({raw_pf}) อยู่ก่อนวันเริ่ม ({raw_ps}) ในชีต MASTER ช่อง {col_ps}{row_num}:{col_pf}{row_num}"
+                        )
+
+                    # Validate Weight %
                     new_w = 0.0
                     if raw_pw and raw_pw not in ('-', 'None', ''):
-                        new_w = round(safe_parse_progress_pct(raw_pw, fallback=0.0), 6)
+                        parsed_w, w_err_code, w_err_msg = validate_strict_pct_cell(raw_pw)
+                        new_w = round(parsed_w, 6)
+                        if w_err_code:
+                            _record_alert(
+                                target_prj, m_idx, m_title, "MASTER", row_num, col_pw, f"{col_pw}{row_num}",
+                                "error", w_err_code, "weight", "น้ำหนักงาน (%)",
+                                raw_pw, f"{w_err_msg} ในชีต MASTER ช่อง {col_pw}{row_num}"
+                            )
+                    weight_sum += new_w
+
+                    if new_w > 0 and (not new_ps or not new_pf):
+                        missing_lbl = "วันเริ่มและวันเสร็จตามแผน" if (not new_ps and not new_pf) else ("วันเริ่มตามแผน" if not new_ps else "วันเสร็จตามแผน")
+                        _record_alert(
+                            target_prj, m_idx, m_title, "MASTER", row_num, f"{col_ps}-{col_pf}", f"{col_ps}{row_num}:{col_pf}{row_num}",
+                            "warning", "MISSING_PLAN_DATE", "planned_dates", missing_lbl,
+                            f"{raw_ps or '-'} / {raw_pf or '-'}",
+                            f"งานมีน้ำหนัก {new_w*100:.2f}% แต่ไม่ได้ระบุ{missing_lbl} ในชีต MASTER ช่อง {col_ps}{row_num}:{col_pf}{row_num}"
+                        )
+
+                    # Check if this milestone's plan is currently being written by Web App (10s window)
+                    if getattr(self, "sync_manager", None) and self.sync_manager.is_milestone_protected(target_prj["id"], m_title):
+                        continue
 
                     ps_diff = (m.get("planned_start") != new_ps)
                     pf_diff = (m.get("planned_finish") != new_pf)
@@ -1231,11 +1433,19 @@ class ProjectEngine:
                         m["actual_contribution"] = round(float(m.get("actual_pct", 0.0) or 0.0) * new_w, 6)
                         prj_changed = True
 
+                if abs(weight_sum - 1.0) > 0.005:
+                    _record_alert(
+                        target_prj, None, "ผลรวมน้ำหนักทั้งโครงการ", "MASTER", row_num, "H-DF", f"Row {row_num}",
+                        "error", "WEIGHT_SUM_MISMATCH", "weight_sum", "ผลรวมน้ำหนัก (%)",
+                        f"{weight_sum*100:.2f}%",
+                        f"ผลรวมค่าน้ำหนัก (Weight) ในชีต MASTER แถว {row_num} รวมได้ {weight_sum*100:.2f}% (ไม่เท่ากับ 100%)"
+                    )
+
                 if prj_changed:
                     changed_projects.add(target_prj["id"])
 
         # =====================================================================
-        # PART 2: SYNC ACTUALS FROM TAB 'Progress' (gid=669434805)
+        # PART 2: SYNC ACTUALS STRICTLY FROM TAB 'Progress' (gid=669434805)
         # =====================================================================
         prog_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv&gid={gid}"
         prog_rows = []
@@ -1251,6 +1461,7 @@ class ProjectEngine:
             # In Progress tab, project rows start at index 5 (Row 6 in Sheet)
             for r_idx in range(5, len(prog_rows)):
                 row = prog_rows[r_idx]
+                row_num = r_idx + 1
                 if len(row) < 4:
                     continue
                 order_str = row[2].strip() if len(row) > 2 else ''
@@ -1259,8 +1470,10 @@ class ProjectEngine:
                 if not name_str or name_str in ("รายชื่อ", "None"):
                     continue
 
+                norm_key = "".join(name_str.lower().split())
+                progress_seen_names.add(norm_key)
                 sheet_project_names.add(name_str.lower())
-                sheet_project_names.add("".join(name_str.lower().split()))
+                sheet_project_names.add(norm_key)
 
                 target_prj = self._find_project_strict(name_str, order_str, lot_str)
                 if not target_prj:
@@ -1293,32 +1506,97 @@ class ProjectEngine:
                         raw_pct = row[col_base + 2].strip()
 
                         m = milestones[m_idx]
-                        if getattr(self, "sync_manager", None) and self.sync_manager.is_milestone_protected(target_prj["id"], m.get("name", "")):
-                            continue
+                        m_title = m.get("name", f"Milestone {m_idx + 1}")
+                        col_as = col_index_to_letter(col_base)
+                        col_af = col_index_to_letter(col_base + 1)
+                        col_ap = col_index_to_letter(col_base + 2)
 
-                        pct_val = safe_parse_progress_pct(raw_pct, fallback=0.0) if raw_pct not in ("", "-") else 0.0
-
+                        # 1. Validate Actual Start
+                        d_as = None
                         new_start = None
                         if raw_start and raw_start not in ('-', 'None', ''):
-                            d = parse_date(raw_start)
-                            new_start = d.strftime('%Y-%m-%d') if d else raw_start
+                            if is_sheet_error_token(raw_start):
+                                _record_alert(
+                                    target_prj, m_idx, m_title, "Progress", row_num, col_as, f"{col_as}{row_num}",
+                                    "error", "FORMULA_ERROR", "actual_start", "วันเริ่มจริง",
+                                    raw_start, f"สูตรผิดพลาดในชีต Progress ช่อง {col_as}{row_num} ('{raw_start}')"
+                                )
+                            else:
+                                d_as = parse_date(raw_start)
+                                if d_as:
+                                    new_start = d_as.strftime('%Y-%m-%d')
+                                else:
+                                    _record_alert(
+                                        target_prj, m_idx, m_title, "Progress", row_num, col_as, f"{col_as}{row_num}",
+                                        "error", "INVALID_DATE", "actual_start", "วันเริ่มจริง",
+                                        raw_start, f"พิมพ์วันเริ่มจริงผิดรูปแบบในชีต Progress ช่อง {col_as}{row_num}: '{raw_start}'"
+                                    )
 
+                        # 2. Validate Actual Finish
+                        d_af = None
                         new_finish = None
                         if raw_finish and raw_finish not in ('-', 'None', ''):
-                            d = parse_date(raw_finish)
-                            new_finish = d.strftime('%Y-%m-%d') if d else raw_finish
+                            if is_sheet_error_token(raw_finish):
+                                _record_alert(
+                                    target_prj, m_idx, m_title, "Progress", row_num, col_af, f"{col_af}{row_num}",
+                                    "error", "FORMULA_ERROR", "actual_finish", "วันเสร็จจริง",
+                                    raw_finish, f"สูตรผิดพลาดในชีต Progress ช่อง {col_af}{row_num} ('{raw_finish}')"
+                                )
+                            else:
+                                d_af = parse_date(raw_finish)
+                                if d_af:
+                                    new_finish = d_af.strftime('%Y-%m-%d')
+                                else:
+                                    _record_alert(
+                                        target_prj, m_idx, m_title, "Progress", row_num, col_af, f"{col_af}{row_num}",
+                                        "error", "INVALID_DATE", "actual_finish", "วันเสร็จจริง",
+                                        raw_finish, f"พิมพ์วันเสร็จจริงผิดรูปแบบในชีต Progress ช่อง {col_af}{row_num}: '{raw_finish}'"
+                                    )
 
-                        # Auto-complete pct_val if user entered dates in sheet but left % empty
-                        if pct_val == 0.0:
-                            if new_finish:
-                                pct_val = 1.0
-                            elif new_start and not new_finish:
-                                pct_val = 0.5
+                        if d_as and d_af and d_af < d_as:
+                            _record_alert(
+                                target_prj, m_idx, m_title, "Progress", row_num, f"{col_as}-{col_af}", f"{col_as}{row_num}:{col_af}{row_num}",
+                                "warning", "DATE_ORDER_ERROR", "actual_finish", "ลำดับวันดำเนินงานจริง",
+                                f"{raw_start} → {raw_finish}",
+                                f"วันเสร็จจริง ({raw_finish}) อยู่ก่อนวันเริ่มจริง ({raw_start}) ในชีต Progress ช่อง {col_as}{row_num}:{col_af}{row_num}"
+                            )
 
-                        # User Rule: If pct_val < 100%, do not display/keep finish date
-                        if pct_val >= 1.0:
-                            new_finish = new_finish or m.get("actual_finish") or date.today().strftime('%Y-%m-%d')
-                        else:
+                        # 3. Validate Actual % (100% strict fidelity to Google Sheet — zero fabricated 50%/100%)
+                        pct_val = 0.0
+                        pct_is_blank = (raw_pct in ("", "-", "None"))
+                        if not pct_is_blank:
+                            parsed_p, p_err_code, p_err_msg = validate_strict_pct_cell(raw_pct)
+                            pct_val = parsed_p
+                            if p_err_code:
+                                _record_alert(
+                                    target_prj, m_idx, m_title, "Progress", row_num, col_ap, f"{col_ap}{row_num}",
+                                    "error", p_err_code, "actual_pct", "ผลงานจริง (%)",
+                                    raw_pct, f"{p_err_msg} ในชีต Progress ช่อง {col_ap}{row_num}"
+                                )
+
+                        # Alert if date was filled in Progress but % cell was left blank!
+                        if pct_is_blank and (raw_start not in ("", "-", "None") or raw_finish not in ("", "-", "None")):
+                            _record_alert(
+                                target_prj, m_idx, m_title, "Progress", row_num, col_ap, f"{col_ap}{row_num}",
+                                "warning", "MISSING_ACTUAL_PCT", "actual_pct", "ผลงานจริง (%)",
+                                "(เว้นว่าง)",
+                                f"ระบุวันที่จริงแล้ว ({raw_start or '-'}{(' ถึง ' + raw_finish) if raw_finish else ''}) แต่ยังไม่ได้กรอก % ในชีต Progress ช่อง {col_ap}{row_num}"
+                            )
+
+                        # Alert if 100% completed in Progress but Finish cell was left blank!
+                        if pct_val >= 1.0 and raw_finish in ("", "-", "None"):
+                            _record_alert(
+                                target_prj, m_idx, m_title, "Progress", row_num, col_af, f"{col_af}{row_num}",
+                                "warning", "MISSING_ACTUAL_FINISH", "actual_finish", "วันเสร็จจริง",
+                                "(เว้นว่าง)",
+                                f"กรอกผลงาน 100% แล้ว แต่ยังไม่ได้ระบุวันเสร็จจริง (Finish) ในชีต Progress ช่อง {col_af}{row_num}"
+                            )
+
+                        if getattr(self, "sync_manager", None) and self.sync_manager.is_milestone_protected(target_prj["id"], m_title):
+                            continue
+
+                        # Keep exact sheet dates (do NOT invent today's date when Finish is blank in Google Sheet)
+                        if pct_val < 1.0:
                             new_finish = None
 
                         pct_diff = abs(float(m.get("actual_pct", 0.0) or 0.0) - pct_val) > 0.0005
@@ -1336,21 +1614,35 @@ class ProjectEngine:
                 if prj_has_change:
                     changed_projects.add(target_prj["id"])
 
+        # Cross-sheet check: Active projects in MASTER missing from Progress
+        if len(master_rows) >= 5 and len(prog_rows) >= 6:
+            for norm_k, (m_prj, m_row_num) in master_active_names.items():
+                if norm_k not in progress_seen_names:
+                    _record_alert(
+                        m_prj, None, "", "Progress", m_row_num, "D", f"MASTER Row {m_row_num}",
+                        "error", "MISSING_IN_PROGRESS", "project", "ไม่พบชื่อในแท็บ Progress",
+                        m_prj.get("name", ""),
+                        f"พบโครงการ '{m_prj.get('name')}' ในชีต MASTER แถว {m_row_num} แต่ไม่พบชื่อที่ตรงกันในชีต Progress"
+                    )
+
         # Recalculate metrics for all changed projects
         for pid in changed_projects:
             if pid in self.projects_dict:
                 self.recalculate_project_metrics(self.projects_dict[pid])
 
         # =====================================================================
-        # PART 3: AUTOMATIC DELETION PRUNING
+        # PART 3: AUTOMATIC DELETION PRUNING (Protected against transient CSV failures & new web projects)
         # =====================================================================
         deleted_count = 0
-        if sheet_project_names:
+        now_ts = time.time()
+        if len(master_rows) >= 5 and len(prog_rows) >= 6 and sheet_project_names:
             projects_to_keep = []
             for p in self.all_projects:
                 p_name = p.get("name", "").strip().lower()
                 p_nospace = "".join(p_name.split())
-                if p_name in sheet_project_names or p_nospace in sheet_project_names:
+                recently_created = (now_ts - float(p.get("created_at_ts", 0) or 0)) < 120
+                sync_protected = bool(getattr(self, "sync_manager", None) and hasattr(self.sync_manager, "is_project_protected") and self.sync_manager.is_project_protected(p.get("name", "")))
+                if p_name in sheet_project_names or p_nospace in sheet_project_names or recently_created or sync_protected:
                     projects_to_keep.append(p)
                 else:
                     deleted_count += 1
@@ -1360,11 +1652,38 @@ class ProjectEngine:
                 self.all_projects = projects_to_keep
                 self.projects_dict = {p['id']: p for p in self.all_projects}
 
-        total_updated = len(changed_projects) + deleted_count
+        # =====================================================================
+        # PART 4: UPDATE SHEET VALIDATION ALERTS ON PROJECTS, MILESTONES & ENGINE
+        # =====================================================================
+        alerts_changed = False
+        if len(master_rows) >= 5 and len(prog_rows) >= 6:
+            flat_alerts: List[Dict[str, Any]] = []
+            for p in self.all_projects:
+                pid = p["id"]
+                p_alerts = new_prj_alerts_map.get(pid, [])
+                old_p_ids = [a.get("id") for a in p.get("sheet_alerts", [])]
+                new_p_ids = [a.get("id") for a in p_alerts]
+                if old_p_ids != new_p_ids:
+                    alerts_changed = True
+                p["sheet_alerts"] = p_alerts
+                p["sheet_alert_count"] = len(p_alerts)
+
+                ms_map = new_ms_alerts_map.get(pid, {})
+                for m_idx, m in enumerate(p.get("milestones", [])):
+                    m["sheet_alerts"] = ms_map.get(m_idx, [])
+
+                if not self.is_cc_project(p):
+                    flat_alerts.extend(p_alerts)
+
+            # Sort errors first, then warnings, then sheet & row
+            flat_alerts.sort(key=lambda a: (0 if a.get("severity") == "error" else 1, a.get("sheet", ""), a.get("row", 0)))
+            self.sheet_alerts = flat_alerts
+
+        total_updated = len(changed_projects) + deleted_count + (1 if (alerts_changed or daily_refreshed) else 0)
         if total_updated > 0:
             self.active_projects = [p for p in self.all_projects if not self.is_cc_project(p)]
             self.projects = self.active_projects
-            print(f"[Engine] Synced and updated {total_updated} changed/pruned projects from MASTER & Progress tabs.")
+            print(f"[Engine] Synced and updated {total_updated} items from MASTER & Progress tabs (Active Sheet Alerts: {len(self.sheet_alerts)}).")
             self.save_to_cache()
 
         return total_updated
@@ -1449,7 +1768,7 @@ class ProjectEngine:
                 for k in ["project_id", "site_name", "lot", "week", "start_date", "end_date", "category", "description", "action_plan", "status", "severity", "reported_by"]:
                     if k in data and data[k] is not None:
                         existing_match[k] = data[k]
-                existing_match["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                existing_match["updated_at"] = bkk_now().strftime("%Y-%m-%d %H:%M:%S")
                 self.save_issues_cache()
                 return existing_match
             else:
@@ -1477,14 +1796,14 @@ class ProjectEngine:
             site_name = p.get("name") or site_name
             lot = p.get("lot") or lot
 
-        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_str = bkk_now().strftime("%Y-%m-%d %H:%M:%S")
         issue_obj = {
             "id": new_id,
             "project_id": p_id,
             "site_name": site_name,
             "lot": lot,
-            "week": data.get("week") or f"สัปดาห์ {datetime.now().strftime('%d/%m/%Y')}",
-            "start_date": data.get("start_date") or date.today().strftime("%Y-%m-%d"),
+            "week": data.get("week") or f"สัปดาห์ {bkk_now().strftime('%d/%m/%Y')}",
+            "start_date": data.get("start_date") or bkk_today().strftime("%Y-%m-%d"),
             "end_date": data.get("end_date") or None,
             "category": data.get("category") or "งานทั่วไป",
             "description": data.get("description", "").strip(),
@@ -1497,7 +1816,7 @@ class ProjectEngine:
         }
         
         if issue_obj["status"] == "RESOLVED" and not issue_obj["end_date"]:
-            issue_obj["end_date"] = date.today().strftime("%Y-%m-%d")
+            issue_obj["end_date"] = bkk_today().strftime("%Y-%m-%d")
 
         self.issues.insert(0, issue_obj)
         self.save_issues_cache()
@@ -1516,9 +1835,9 @@ class ProjectEngine:
                 for k, v in updates.items():
                     if k != "id":
                         issue[k] = v
-                issue["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                issue["updated_at"] = bkk_now().strftime("%Y-%m-%d %H:%M:%S")
                 if issue.get("status") == "RESOLVED" and not issue.get("end_date"):
-                    issue["end_date"] = date.today().strftime("%Y-%m-%d")
+                    issue["end_date"] = bkk_today().strftime("%Y-%m-%d")
                 self.save_issues_cache()
                 return issue
         return None
@@ -1605,7 +1924,7 @@ class ProjectEngine:
 
         # 1. Calculate category progress for each project on project's own timeline
         project_cat_data = {}
-        today = date.today()
+        today = bkk_today()
 
         for p in lot_prjs:
             pid = p['id']
@@ -1642,7 +1961,8 @@ class ProjectEngine:
                 ps = parse_date(m.get('planned_start'))
                 pf = parse_date(m.get('planned_finish'))
                 if ps and pf:
-                    covered = [i for i in range(p_num_w) if not (pf < p_dates[i] or ps > p_sundays[i])]
+                    eff_ps, eff_pf = (ps, pf) if ps <= pf else (pf, ps)
+                    covered = [i for i in range(p_num_w) if not (eff_pf < p_dates[i] or eff_ps > p_sundays[i])]
                     if covered:
                         inc = w / len(covered)
                         for i in covered:
@@ -1652,9 +1972,16 @@ class ProjectEngine:
                 act_pct = m.get('actual_pct', 0.0)
                 if act_pct > 0:
                     act_w = act_pct * w
-                    as_d = parse_date(m.get('actual_start')) or ps
-                    af_d = parse_date(m.get('actual_finish')) or today
-                    act_covered = [i for i in range(p_num_w) if not (af_d < p_dates[i] or as_d > p_sundays[i])]
+                    as_d = parse_date(m.get('actual_start')) or ps or today
+                    raw_af = parse_date(m.get('actual_finish'))
+                    if raw_af:
+                        af_d = raw_af
+                    elif act_pct >= 1.0 and pf:
+                        af_d = max(as_d, pf)
+                    else:
+                        af_d = today
+                    eff_as, eff_af = (as_d, af_d) if as_d <= af_d else (af_d, as_d)
+                    act_covered = [i for i in range(p_num_w) if not (eff_af < p_dates[i] or eff_as > p_sundays[i])]
                     if act_covered:
                         inc = act_w / len(act_covered)
                         for i in act_covered:
@@ -1917,20 +2244,25 @@ class ProjectEngine:
                 def_title = d["title"]
                 break
                 
-        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_str = bkk_now().strftime("%Y-%m-%d %H:%M:%S")
         
-        # Prefer new photo_url, or incoming image_base64 (data URL), or retain existing photo_url
-        new_photo_url = photo_data.get("photo_url") or photo_data.get("image_base64") or existing.get("photo_url", "")
+        # Prefer remote Google Drive URL over large in-memory base64 strings to protect Render 512MB RAM
         new_drive_id = photo_data.get("drive_file_id") or existing.get("drive_file_id", "")
+        if photo_data.get("photo_url") and not str(photo_data.get("photo_url")).startswith("data:"):
+            new_photo_url = photo_data.get("photo_url")
+        elif new_drive_id and not photo_data.get("image_base64"):
+            new_photo_url = f"https://lh3.googleusercontent.com/d/{new_drive_id}"
+        else:
+            new_photo_url = photo_data.get("photo_url") or photo_data.get("image_base64") or existing.get("photo_url", "")
         new_download_url = photo_data.get("download_url") or existing.get("download_url", "")
         
         slot_obj = {
             "slot": slot,
-            "title": photo_data.get("title") or existing.get("title") or def_title,
+            "title": photo_data.get("title") or photo_data.get("slot_title") or existing.get("title") or def_title,
             "photo_url": new_photo_url,
             "drive_file_id": new_drive_id,
             "download_url": new_download_url,
-            "date": photo_data.get("date") or existing.get("date") or datetime.now().strftime("%Y-%m-%d"),
+            "date": photo_data.get("date") or existing.get("date") or bkk_now().strftime("%Y-%m-%d"),
             "caption": photo_data.get("caption") if photo_data.get("caption") is not None else existing.get("caption", ""),
             "updated_by": photo_data.get("updated_by") or existing.get("updated_by") or "Web App",
             "updated_at": now_str
@@ -1939,6 +2271,60 @@ class ProjectEngine:
         slots_map[str(slot)] = slot_obj
         self.save_photos_cache()
         return slot_obj
+
+    def set_photos_from_sheet(self, photos_list: List[Dict[str, Any]]) -> int:
+        """
+        Merges photo metadata from Google Sheet 'Project_Photos' tab into local photos cache,
+        matching by project_name or project_id, and replacing heavy base64 data with Drive URLs when available.
+        """
+        if not isinstance(photos_list, list):
+            return 0
+        updated = 0
+        for item in photos_list:
+            if not isinstance(item, dict):
+                continue
+            raw_pid = str(item.get("project_id") or "").strip()
+            raw_pname = str(item.get("project_name") or "").strip()
+            slot = int(item.get("slot") or 1)
+            target_prj = None
+            if raw_pname:
+                target_prj = self._find_project_strict(raw_pname)
+            if not target_prj and raw_pid and raw_pid in self.projects_dict:
+                target_prj = self.projects_dict[raw_pid]
+            p_id = target_prj["id"] if target_prj else raw_pid
+            if not p_id:
+                continue
+            drive_id = str(item.get("drive_file_id") or "").strip()
+            photo_url = str(item.get("photo_url") or "").strip()
+            if not photo_url and drive_id:
+                photo_url = f"https://lh3.googleusercontent.com/d/{drive_id}"
+            if not photo_url and not drive_id:
+                continue
+            p_entry = self.photos.setdefault(p_id, {
+                "project_id": p_id,
+                "project_name": target_prj["name"] if target_prj else (raw_pname or f"Project {p_id}"),
+                "slots": {}
+            })
+            slots_map = p_entry.setdefault("slots", {})
+            cur = slots_map.get(str(slot), {})
+            if (cur.get("photo_url") != photo_url or cur.get("drive_file_id") != drive_id
+                or cur.get("title") != (item.get("slot_title") or cur.get("title"))
+                or cur.get("caption") != item.get("caption", "")):
+                slots_map[str(slot)] = {
+                    "slot": slot,
+                    "title": item.get("slot_title") or cur.get("title") or f"Slot {slot}",
+                    "photo_url": photo_url,
+                    "drive_file_id": drive_id,
+                    "download_url": cur.get("download_url", ""),
+                    "date": str(item.get("date") or cur.get("date") or ""),
+                    "caption": str(item.get("caption") or ""),
+                    "updated_by": str(item.get("updated_by") or "Google Sheet"),
+                    "updated_at": str(item.get("updated_at") or bkk_now().strftime("%Y-%m-%d %H:%M:%S"))
+                }
+                updated += 1
+        if updated > 0:
+            self.save_photos_cache()
+        return updated
 
     def delete_project_photo(self, project_id: str, slot: int) -> bool:
         p_id = str(project_id).strip()

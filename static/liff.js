@@ -4,8 +4,13 @@ let liffCurrentProject = null;
 document.addEventListener('DOMContentLoaded', async () => {
   lucide.createIcons();
   
-  // Set default dates
-  const todayStr = new Date().toISOString().split('T')[0];
+  // Set default dates (Thailand Timezone UTC+7)
+  let todayStr;
+  try {
+    todayStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  } catch (e) {
+    todayStr = new Date(Date.now() + 7 * 3600 * 1000).toISOString().split('T')[0];
+  }
   document.getElementById('liff-start-date').value = todayStr;
   document.getElementById('liff-finish-date').value = todayStr;
   
@@ -168,7 +173,13 @@ async function submitLiffForm() {
   const finishDate = document.getElementById('liff-finish-date').value;
   const note = document.getElementById('liff-note').value;
   const pwdInput = document.getElementById('liff-password');
-  const pwd = (pwdInput && pwdInput.value.trim()) ? pwdInput.value.trim() : 'KPGEditor';
+  const pwd = (pwdInput && pwdInput.value.trim()) ? pwdInput.value.trim() : '';
+  if (!pwd) {
+    alert("กรุณากรอกรหัสผ่านผู้แก้ไข (Editor Password) ก่อนบันทึกข้อมูล");
+    if (pwdInput) pwdInput.focus();
+    return;
+  }
+  localStorage.setItem('liff_auth_pwd', pwd);
   const savedSheetUrl = localStorage.getItem('kpgreenergy_webapp_url') || localStorage.getItem('kpgreenergy_gsheet_url') || '';
   
   const btn = document.getElementById('liff-submit-btn');
