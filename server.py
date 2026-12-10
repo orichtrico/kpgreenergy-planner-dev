@@ -1510,11 +1510,11 @@ def _get_gas_webapp_url() -> str:
     return url
 
 @app.get("/api/line-daily/status")
-async def line_daily_status():
+def line_daily_status():
     target_url = _get_gas_webapp_url()
     try:
         sep = "&" if "?" in target_url else "?"
-        r = requests.get(f"{target_url}{sep}action=line_daily_status", timeout=25, allow_redirects=True)
+        r = requests.get(f"{target_url}{sep}action=line_daily_status", timeout=20, allow_redirects=True)
         if r.status_code == 200:
             data = r.json()
             if data.get("status") == "success" and "token_configured" in data:
@@ -1532,7 +1532,7 @@ async def line_daily_status():
         raise HTTPException(status_code=502, detail=f"ไม่สามารถเชื่อมต่อ Apps Script ได้: {e}")
 
 @app.get("/api/line-daily/preview")
-async def line_daily_preview():
+def line_daily_preview():
     target_url = _get_gas_webapp_url()
     try:
         sep = "&" if "?" in target_url else "?"
@@ -1549,8 +1549,7 @@ async def line_daily_preview():
         raise HTTPException(status_code=502, detail=f"ไม่สามารถดึงตัวอย่างสรุปได้: {e}")
 
 @app.post("/api/line-daily/config")
-async def line_daily_config(request: Request):
-    body = await request.json()
+def line_daily_config(body: Dict[str, Any]):
     pwd = str(body.get("password") or "").strip()
     if EDITOR_PASSWORD and pwd != EDITOR_PASSWORD:
         raise HTTPException(status_code=401, detail="รหัสผ่านไม่ถูกต้อง กรุณาระบุรหัสผ่านผู้แก้ไข (Editor Password)")
@@ -1572,8 +1571,7 @@ async def line_daily_config(request: Request):
         raise HTTPException(status_code=502, detail=f"เชื่อมต่อ Apps Script ไม่สำเร็จ: {e}")
 
 @app.post("/api/line-daily/send")
-async def line_daily_send(request: Request):
-    body = await request.json()
+def line_daily_send(body: Dict[str, Any]):
     pwd = str(body.get("password") or "").strip()
     if EDITOR_PASSWORD and pwd != EDITOR_PASSWORD:
         raise HTTPException(status_code=401, detail="รหัสผ่านไม่ถูกต้อง กรุณาระบุรหัสผ่านผู้แก้ไข (Editor Password)")
@@ -1594,8 +1592,7 @@ async def line_daily_send(request: Request):
         raise HTTPException(status_code=502, detail=f"เกิดข้อผิดพลาดขณะส่ง LINE: {e}")
 
 @app.post("/api/line-daily/trigger")
-async def line_daily_toggle_trigger(request: Request):
-    body = await request.json()
+def line_daily_toggle_trigger(body: Dict[str, Any]):
     pwd = str(body.get("password") or "").strip()
     if EDITOR_PASSWORD and pwd != EDITOR_PASSWORD:
         raise HTTPException(status_code=401, detail="รหัสผ่านไม่ถูกต้อง กรุณาระบุรหัสผ่านผู้แก้ไข (Editor Password)")
@@ -1616,8 +1613,7 @@ async def line_daily_toggle_trigger(request: Request):
         raise HTTPException(status_code=502, detail=f"เกิดข้อผิดพลาดขณะตั้งเวลา: {e}")
 
 @app.post("/api/line-daily/reset-baseline")
-async def line_daily_reset_baseline(request: Request):
-    body = await request.json()
+def line_daily_reset_baseline(body: Dict[str, Any]):
     pwd = str(body.get("password") or "").strip()
     if EDITOR_PASSWORD and pwd != EDITOR_PASSWORD:
         raise HTTPException(status_code=401, detail="รหัสผ่านไม่ถูกต้อง กรุณาระบุรหัสผ่านผู้แก้ไข (Editor Password)")
