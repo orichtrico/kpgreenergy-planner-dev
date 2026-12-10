@@ -1,12 +1,26 @@
 <!DOCTYPE html>
-<html lang="th" class="h-full bg-slate-50">
+<html lang="th" class="h-full cy-dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
-  <title>KPGreenergy Planner - Real-time Project & S-Curve Dashboard</title>
+  <title>KPG • PLANNER — Solar Operations & S-Curve Command Center</title>
+
+  <!-- Instant Theme Boot (Zero Flash: defaults to CyFocus Dark, remembers Light toggle) -->
+  <script>
+    (function() {
+      var saved = localStorage.getItem('kpg_theme');
+      if (saved === 'light') {
+        document.documentElement.classList.remove('cy-dark');
+        document.documentElement.classList.add('cy-light');
+      } else {
+        document.documentElement.classList.add('cy-dark');
+        document.documentElement.classList.remove('cy-light');
+      }
+    })();
+  </script>
   
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -49,6 +63,326 @@
       background-color: #cbd5e1;
       border-radius: 4px;
     }
+
+    /* =====================================================================
+       CY • FOCUS DESIGN SYSTEM — DARK DEFAULT (cy-dark) + LIGHT (cy-light)
+       ===================================================================== */
+    :root {
+      --cy-accent: #e8491d;
+      --cy-accent-hover: #f55a2e;
+      --cy-green: #22c55e;
+      --cy-blue: #38bdf8;
+      --cy-amber: #f59e0b;
+    }
+
+    /* Sidebar Navigation Item (Shared) */
+    .cy-nav-item {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      width: 100%;
+      padding: 0.6rem 0.85rem;
+      border-radius: 0.55rem;
+      font-size: 0.78rem;
+      font-weight: 500;
+      text-align: left;
+      transition: all 0.16s ease;
+    }
+    .cy-nav-item.cy-active::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 18%;
+      bottom: 18%;
+      width: 2.5px;
+      border-radius: 99px;
+      background: #ffffff;
+      box-shadow: 0 0 10px rgba(249, 115, 22, 0.85);
+    }
+
+    /* Signature CyFocus Split CTA Button */
+    .cy-cta-btn {
+      background: linear-gradient(180deg, #ef5123 0%, #d93f14 100%);
+      color: #ffffff;
+      box-shadow: 0 6px 20px rgba(232, 73, 29, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+      transition: all 0.16s ease;
+    }
+    .cy-cta-btn:hover {
+      background: linear-gradient(180deg, #f85f32 0%, #e4471b 100%);
+      transform: translateY(-0.5px);
+      box-shadow: 0 8px 24px rgba(232, 73, 29, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    }
+
+    /* CyFocus Equalizer Micro-Sparkline Bars (from Screenshot 2) */
+    .cy-eq-bars {
+      display: flex;
+      align-items: flex-end;
+      gap: 2.5px;
+      height: 28px;
+    }
+    .cy-eq-bars span {
+      width: 3px;
+      border-radius: 99px;
+      display: block;
+    }
+
+    /* ======================== CY-DARK MODE ======================== */
+    html.cy-dark,
+    html.cy-dark body {
+      background-color: #0b0b0d !important;
+      color: #e4e4e7 !important;
+    }
+    html.cy-dark .custom-scroll::-webkit-scrollbar-thumb {
+      background-color: #2e2e36;
+    }
+    html.cy-dark .cy-ambient-glow {
+      background:
+        radial-gradient(ellipse 75% 32% at 52% -8%, rgba(232, 73, 29, 0.34) 0%, rgba(168, 48, 16, 0.14) 44%, rgba(11, 11, 13, 0) 76%),
+        radial-gradient(ellipse 40% 24% at 10% -4%, rgba(217, 70, 24, 0.22) 0%, rgba(11, 11, 13, 0) 70%);
+    }
+    html.cy-dark #cy-sidebar {
+      background: linear-gradient(180deg, rgba(30, 17, 13, 0.94) 0%, #111113 24%, #0f0f11 100%);
+      border-color: rgba(255, 255, 255, 0.08);
+    }
+    html.cy-dark #cy-topbar {
+      background: rgba(14, 14, 16, 0.72);
+      border-color: rgba(255, 255, 255, 0.07);
+    }
+    html.cy-dark .cy-brand-title {
+      color: #f4f4f5;
+    }
+    html.cy-dark .cy-nav-item {
+      color: #9ca3af;
+    }
+    html.cy-dark .cy-nav-item:hover {
+      background: rgba(255, 255, 255, 0.05);
+      color: #ffffff;
+    }
+    html.cy-dark .cy-nav-item.cy-active {
+      background: linear-gradient(90deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0.03) 100%);
+      color: #ffffff;
+      font-weight: 600;
+    }
+    html.cy-dark .cy-kpi-strip {
+      background: linear-gradient(180deg, rgba(28, 22, 20, 0.85) 0%, #141416 100%);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+    html.cy-dark .cy-kpi-cell {
+      border-color: rgba(255, 255, 255, 0.07);
+    }
+    html.cy-dark .cy-kpi-cell:hover {
+      background: rgba(255, 255, 255, 0.025);
+    }
+
+    /* Semantic Dark Transformation for all Dashboard Cards, Tables, Inputs & Modals (Excluding Printable PDF!) */
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-white {
+      background-color: #141417 !important;
+      border-color: rgba(255, 255, 255, 0.08) !important;
+    }
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-slate-50,
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-slate-50\/80 {
+      background-color: #1a1a1f !important;
+    }
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-slate-100 {
+      background-color: #202026 !important;
+    }
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-slate-200,
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-slate-200\/80 {
+      background-color: #27272f !important;
+    }
+    html.cy-dark :not(#printable-report):not(#printable-report *).hover\:bg-slate-50:hover,
+    html.cy-dark :not(#printable-report):not(#printable-report *).hover\:bg-slate-50\/80:hover,
+    html.cy-dark :not(#printable-report):not(#printable-report *).hover\:bg-slate-100:hover,
+    html.cy-dark :not(#printable-report):not(#printable-report *).hover\:bg-slate-200:hover {
+      background-color: rgba(255, 255, 255, 0.05) !important;
+    }
+    html.cy-dark :not(#printable-report):not(#printable-report *).border-slate-100,
+    html.cy-dark :not(#printable-report):not(#printable-report *).border-slate-200,
+    html.cy-dark :not(#printable-report):not(#printable-report *).border-slate-200\/80,
+    html.cy-dark :not(#printable-report):not(#printable-report *).border-slate-200\/70,
+    html.cy-dark :not(#printable-report):not(#printable-report *).border-slate-300,
+    html.cy-dark :not(#printable-report):not(#printable-report *).divide-slate-100 > :not([hidden]) ~ :not([hidden]),
+    html.cy-dark :not(#printable-report):not(#printable-report *).divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
+      border-color: rgba(255, 255, 255, 0.08) !important;
+    }
+
+    /* Crisp Dark Typography */
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-slate-900,
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-slate-800 {
+      color: #f4f4f5 !important;
+    }
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-slate-700 {
+      color: #d4d4d8 !important;
+    }
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-slate-600 {
+      color: #a1a1aa !important;
+    }
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-slate-500 {
+      color: #8e8d94 !important;
+    }
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-slate-400 {
+      color: #71717a !important;
+    }
+
+    /* Soft Tinted Badges & Alert Surfaces in CyFocus Dark Mode */
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-emerald-50,
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-emerald-50\/60,
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-emerald-50\/70,
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-emerald-100,
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-emerald-100\/70 {
+      background-color: rgba(34, 197, 94, 0.14) !important;
+      border-color: rgba(34, 197, 94, 0.28) !important;
+    }
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-emerald-950,
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-emerald-900,
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-emerald-800,
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-emerald-700 {
+      color: #4ade80 !important;
+    }
+
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-amber-50,
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-amber-50\/40,
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-amber-50\/50,
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-amber-100 {
+      background-color: rgba(245, 158, 11, 0.14) !important;
+      border-color: rgba(245, 158, 11, 0.28) !important;
+    }
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-amber-950,
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-amber-900,
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-amber-800,
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-amber-700 {
+      color: #fbbf24 !important;
+    }
+
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-rose-50,
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-rose-50\/40,
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-rose-50\/70,
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-rose-100,
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-rose-100\/80 {
+      background-color: rgba(239, 68, 68, 0.15) !important;
+      border-color: rgba(239, 68, 68, 0.34) !important;
+    }
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-rose-950,
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-rose-900,
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-rose-800,
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-rose-700 {
+      color: #fca5a5 !important;
+    }
+
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-blue-50,
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-blue-100,
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-indigo-50,
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-cyan-50 {
+      background-color: rgba(56, 189, 248, 0.14) !important;
+      border-color: rgba(56, 189, 248, 0.28) !important;
+    }
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-blue-800,
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-blue-700,
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-indigo-600,
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-cyan-600 {
+      color: #7dd3fc !important;
+    }
+
+    /* Dark Form Controls */
+    html.cy-dark input:not([type="range"]):not([type="checkbox"]):not([type="radio"]),
+    html.cy-dark select,
+    html.cy-dark textarea {
+      background-color: #1b1b20 !important;
+      color: #f4f4f5 !important;
+      border-color: rgba(255, 255, 255, 0.14) !important;
+    }
+    html.cy-dark select option {
+      background-color: #16161a;
+      color: #f4f4f5;
+    }
+    html.cy-dark input::placeholder,
+    html.cy-dark textarea::placeholder {
+      color: #71717a !important;
+    }
+    html.cy-dark .apexcharts-tooltip {
+      background: #18181c !important;
+      border-color: rgba(255, 255, 255, 0.12) !important;
+      color: #f4f4f5 !important;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55) !important;
+    }
+    html.cy-dark .apexcharts-tooltip-title {
+      background: #222228 !important;
+      border-bottom-color: rgba(255, 255, 255, 0.08) !important;
+    }
+    html.cy-dark .apexcharts-menu {
+      background: #18181c !important;
+      border-color: rgba(255, 255, 255, 0.12) !important;
+      color: #f4f4f5 !important;
+    }
+    html.cy-dark .apexcharts-menu-item:hover {
+      background: #27272f !important;
+    }
+
+    /* Primary Dark-Green Accent Buttons -> Warm CyFocus Dark Accent */
+    html.cy-dark .bg-\[\#043327\],
+    html.cy-dark .bg-\[\#064e3b\] {
+      background: linear-gradient(180deg, #ef5123 0%, #d43c12 100%) !important;
+      color: #ffffff !important;
+    }
+    html.cy-dark .bg-\[\#043327\]:hover,
+    html.cy-dark .bg-\[\#064e3b\]:hover {
+      background: linear-gradient(180deg, #f85f32 0%, #e4471b 100%) !important;
+    }
+    html.cy-dark #photo-project-header-card {
+      background: linear-gradient(135deg, #271510 0%, #161619 55%, #121c18 100%) !important;
+      border: 1px solid rgba(232, 73, 29, 0.28) !important;
+    }
+
+    /* ======================== CY-LIGHT MODE ======================== */
+    html.cy-light,
+    html.cy-light body {
+      background-color: #f6f7f9 !important;
+      color: #0f172a !important;
+    }
+    html.cy-light .cy-ambient-glow {
+      background: radial-gradient(ellipse 80% 28% at 50% -10%, rgba(232, 73, 29, 0.10) 0%, rgba(246, 247, 249, 0) 75%);
+    }
+    html.cy-light #cy-sidebar {
+      background: #ffffff;
+      border-color: #e2e8f0;
+    }
+    html.cy-light #cy-topbar {
+      background: rgba(255, 255, 255, 0.85);
+      border-color: #e2e8f0;
+    }
+    html.cy-light .cy-brand-title {
+      color: #0f172a;
+    }
+    html.cy-light .cy-nav-item {
+      color: #475569;
+    }
+    html.cy-light .cy-nav-item:hover {
+      background: #f1f5f9;
+      color: #0f172a;
+    }
+    html.cy-light .cy-nav-item.cy-active {
+      background: #fff3ef;
+      color: #d93f14;
+      font-weight: 600;
+    }
+    html.cy-light .cy-nav-item.cy-active::before {
+      background: #e8491d;
+      box-shadow: none;
+    }
+    html.cy-light .cy-kpi-strip {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      box-shadow: 0 2px 12px rgba(15, 23, 42, 0.04);
+    }
+    html.cy-light .cy-kpi-cell {
+      border-color: #f1f5f9;
+    }
+    html.cy-light .cy-kpi-cell:hover {
+      background: #f8fafc;
+    }
+
     @media print {
       body * {
         visibility: hidden;
@@ -61,182 +395,270 @@
         left: 0;
         top: 0;
         width: 100%;
+        background: #ffffff !important;
+        color: #0f172a !important;
       }
     }
   </style>
 </head>
-<body class="h-full flex flex-col custom-scroll text-slate-800 antialiased selection:bg-amber-500 selection:text-white">
+<body class="h-full custom-scroll antialiased selection:bg-[#e8491d] selection:text-white overflow-x-hidden">
 
-  <!-- TOP NAVIGATION HEADER (DARK GREEN THEME) -->
-  <header class="bg-[#043327] text-white sticky top-0 z-50 border-b border-[#064e3b] shadow-lg">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-      <div class="flex items-center justify-between h-16">
+  <!-- Signature CyFocus Warm Ember Top Atmospheric Glow -->
+  <div class="cy-ambient-glow fixed inset-0 pointer-events-none z-0"></div>
+
+  <!-- Mobile Sidebar Backdrop -->
+  <div id="cy-sidebar-backdrop" onclick="closeMobileSidebar()" class="fixed inset-0 bg-black/70 backdrop-blur-xs z-40 hidden lg:hidden"></div>
+
+  <!-- APP SHELL: CYFOCUS SIDEBAR + COMMAND CENTER MAIN WORKSPACE -->
+  <div class="relative z-10 min-h-screen flex">
+
+    <!-- LEFT SIDEBAR (CY • FOCUS STYLE) -->
+    <aside id="cy-sidebar" class="fixed lg:sticky top-0 left-0 z-50 h-screen w-64 shrink-0 border-r flex flex-col justify-between transition-transform duration-200 -translate-x-full lg:translate-x-0">
+      <div class="p-4 space-y-5 overflow-y-auto custom-scroll flex-1">
         
-        <!-- Logo & Title -->
-        <div class="flex items-center space-x-2.5 sm:space-x-3 min-w-0">
-          <div class="w-9 h-9 sm:w-10 sm:h-10 shrink-0 rounded-xl bg-gradient-to-tr from-amber-400 to-emerald-400 flex items-center justify-center shadow-lg shadow-emerald-950/40 text-slate-950">
-            <i data-lucide="sun-medium" class="w-5 h-5 sm:w-6 sm:h-6"></i>
-          </div>
-          <div class="min-w-0">
-            <div class="flex items-center space-x-2">
-              <span class="font-bold text-lg tracking-wide text-white truncate">KPGreenergy Planner</span>
-              <span class="hidden sm:flex px-2 py-0.5 text-xs font-semibold bg-emerald-400/20 text-emerald-300 rounded-full border border-emerald-400/30 items-center gap-1 shrink-0">
-                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> Real-time
-              </span>
+        <!-- Brand Wordmark (CY • FOCUS Homage) -->
+        <div class="flex items-center justify-between px-1 pt-1">
+          <div class="flex items-center gap-2.5">
+            <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-[#f55a2e] to-[#b92d0c] flex items-center justify-center text-white shadow-md shadow-orange-950/50">
+              <i data-lucide="sun-medium" class="w-4 h-4"></i>
             </div>
-            <p class="hidden sm:block text-xs text-emerald-200/80 truncate">ระบบติดตามแผนงานก่อสร้าง & S-Curve โครงการพลังงานแสงอาทิตย์</p>
+            <div>
+              <div class="cy-brand-title font-bold text-sm tracking-[0.18em] uppercase leading-none">KPG • PLANNER</div>
+              <div class="flex items-center gap-1.5 mt-1">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                <span class="text-[10px] text-slate-400 tracking-wide">Solar Command Center</span>
+              </div>
+            </div>
+          </div>
+          <button onclick="closeMobileSidebar()" class="lg:hidden p-1.5 rounded-lg text-slate-400 hover:text-white">
+            <i data-lucide="x" class="w-4 h-4"></i>
+          </button>
+        </div>
+
+        <!-- Signature Burnt-Orange Primary Split CTA ("New task | +") -->
+        <div class="flex items-stretch gap-1.5">
+          <button onclick="openAddProjectModal()" class="cy-cta-btn flex-1 py-2.5 px-3.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-2">
+            <span>เพิ่มไซต์งานใหม่</span>
+          </button>
+          <button onclick="openAddProjectModal()" class="cy-cta-btn w-10 rounded-lg flex items-center justify-center shrink-0" title="เพิ่มไซต์งานใหม่">
+            <i data-lucide="plus" class="w-4 h-4"></i>
+          </button>
+        </div>
+
+        <!-- Primary Navigation Links -->
+        <nav class="space-y-1">
+          <p class="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-widest text-slate-500">Workspace</p>
+
+          <button onclick="switchTab('overview')" id="tab-btn-overview" class="cy-nav-item cy-active">
+            <i data-lucide="layout-grid" class="w-4 h-4 shrink-0"></i>
+            <span class="truncate">ภาพรวมรายเฟส</span>
+          </button>
+
+          <button onclick="switchTab('project')" id="tab-btn-project" class="cy-nav-item">
+            <i data-lucide="trending-up" class="w-4 h-4 shrink-0"></i>
+            <span class="truncate">เจาะลึกรายโครงการ</span>
+          </button>
+
+          <button onclick="switchTab('comparison')" id="tab-btn-comparison" class="cy-nav-item">
+            <i data-lucide="bar-chart-3" class="w-4 h-4 shrink-0"></i>
+            <span class="truncate">เปรียบเทียบราย Lot</span>
+          </button>
+
+          <button onclick="switchTab('issues')" id="tab-btn-issues" class="cy-nav-item">
+            <i data-lucide="alert-triangle" class="w-4 h-4 shrink-0 text-amber-400"></i>
+            <span class="truncate flex-1">ปัญหาประจำสัปดาห์</span>
+            <span id="nav-issue-badge" class="hidden text-[10px] bg-rose-600 text-white font-bold px-1.5 py-0.5 rounded-md">0</span>
+          </button>
+
+          <button onclick="switchTab('cctv')" id="tab-btn-cctv" class="cy-nav-item">
+            <i data-lucide="video" class="w-4 h-4 shrink-0 text-rose-400"></i>
+            <span class="truncate">CCTV Real-time</span>
+          </button>
+
+          <button onclick="switchTab('photos')" id="tab-btn-photos" class="cy-nav-item">
+            <i data-lucide="file-text" class="w-4 h-4 shrink-0 text-orange-400"></i>
+            <span class="truncate">รายงานโครงการ</span>
+          </button>
+
+          <button onclick="switchTab('integration')" id="tab-btn-integration" class="cy-nav-item">
+            <i data-lucide="plug-zap" class="w-4 h-4 shrink-0 text-emerald-400"></i>
+            <span class="truncate">LINE & Google Sheets</span>
+          </button>
+        </nav>
+
+        <!-- Quick External Tools -->
+        <div class="pt-3 border-t border-slate-200/10 space-y-1.5">
+          <p class="px-2.5 pb-0.5 text-[10px] font-semibold uppercase tracking-widest text-slate-500">Quick Tools</p>
+          <a href="/liff" target="_blank" class="cy-nav-item">
+            <i data-lucide="smartphone" class="w-4 h-4 shrink-0 text-emerald-400"></i>
+            <span class="truncate flex-1">เปิดฟอร์ม LINE (LIFF)</span>
+            <i data-lucide="arrow-up-right" class="w-3.5 h-3.5 opacity-60"></i>
+          </a>
+          <button type="button" onclick="toggleTheme()" class="cy-nav-item" id="sidebar-theme-btn">
+            <i data-lucide="sun" class="w-4 h-4 shrink-0 text-amber-400" id="sidebar-theme-icon"></i>
+            <span class="truncate" id="sidebar-theme-label">สลับเป็นโหมดสว่าง</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Sidebar Footer Card (Profile & Live Sync Status) -->
+      <div class="p-3.5 border-t border-slate-200/10">
+        <div class="flex items-center justify-between gap-2.5 px-2 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.06]">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <div class="w-8 h-8 rounded-lg bg-gradient-to-tr from-[#e8491d] to-amber-500 text-white font-bold text-xs flex items-center justify-center shrink-0">KP</div>
+            <div class="min-w-0">
+              <p class="text-xs font-semibold text-slate-800 truncate">KPGreenergy</p>
+              <p class="text-[10px] text-slate-400 truncate">MASTER 100% Sync</p>
+            </div>
+          </div>
+          <span class="w-2 h-2 rounded-full bg-emerald-400 shrink-0" title="Real-time Connected"></span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- RIGHT MAIN WORKSPACE -->
+    <div class="flex-1 min-w-0 flex flex-col">
+
+      <!-- TOP UTILITY BAR (Breadcrumb + Sheet Alerts + Theme + Refresh) -->
+      <header id="cy-topbar" class="sticky top-0 z-30 backdrop-blur-md border-b px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-3">
+        <!-- Left: Mobile Toggle + Breadcrumb -->
+        <div class="flex items-center gap-2.5 min-w-0">
+          <button onclick="toggleMobileSidebar()" class="lg:hidden p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition" aria-label="เปิดเมนู">
+            <i data-lucide="menu" class="w-5 h-5"></i>
+          </button>
+          <div class="flex items-center gap-1.5 text-xs text-slate-400 min-w-0">
+            <i data-lucide="home" class="w-3.5 h-3.5 shrink-0 opacity-75"></i>
+            <span class="opacity-50">›</span>
+            <span id="cy-breadcrumb-title" class="font-semibold text-slate-800 truncate">ภาพรวมรายเฟส (Phase Overview)</span>
           </div>
         </div>
 
-        <!-- Header Actions -->
-        <div class="flex items-center space-x-1.5 sm:space-x-2.5 shrink-0">
-          <button onclick="openSheetAlertsModal()" id="header-sheet-alert-btn" class="hidden items-center space-x-1.5 bg-rose-600 hover:bg-rose-500 text-white font-bold px-2.5 sm:px-3 py-1.5 rounded-xl text-xs transition shadow-md border border-rose-300/60 whitespace-nowrap" title="ตรวจสอบจุดที่พิมพ์ผิดหรือข้อมูลไม่สมบูรณ์ใน Google Sheet">
-            <i data-lucide="alert-octagon" class="w-4 h-4 shrink-0 animate-pulse"></i>
+        <!-- Right: Action Controls -->
+        <div class="flex items-center gap-2 shrink-0">
+          <button onclick="openSheetAlertsModal()" id="header-sheet-alert-btn" class="hidden items-center space-x-1.5 bg-rose-600 hover:bg-rose-500 text-white font-bold px-2.5 sm:px-3 py-1.5 rounded-lg text-xs transition shadow-md border border-rose-400/40 whitespace-nowrap" title="ตรวจสอบจุดที่พิมพ์ผิดหรือข้อมูลไม่สมบูรณ์ใน Google Sheet">
+            <i data-lucide="alert-octagon" class="w-3.5 h-3.5 shrink-0 animate-pulse"></i>
             <span id="header-sheet-alert-text">พบจุดผิดในชีต 0 จุด</span>
           </button>
-          <button onclick="openAddProjectModal()" class="inline-flex items-center space-x-1.5 bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 font-bold px-2.5 sm:px-3 py-1.5 rounded-xl text-xs sm:text-sm transition shadow-md shadow-emerald-950/40 border border-amber-300/60 whitespace-nowrap">
-            <i data-lucide="plus-circle" class="w-4 h-4 text-slate-950 shrink-0"></i>
-            <span class="hidden sm:inline">เพิ่มไซต์งานใหม่</span>
-            <span class="sm:hidden">เพิ่มไซต์</span>
+
+          <button onclick="toggleTheme()" id="cy-theme-toggle-btn" class="p-2 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition" title="สลับโหมดมืด / โหมดสว่าง">
+            <i data-lucide="sun" class="w-4 h-4" id="topbar-theme-icon"></i>
           </button>
-          <a href="/liff" target="_blank" class="hidden sm:inline-flex items-center space-x-2 bg-emerald-600 hover:bg-emerald-500 text-white px-3.5 py-1.5 rounded-lg text-sm font-medium transition shadow-sm border border-emerald-400/30 whitespace-nowrap">
-            <i data-lucide="smartphone" class="w-4 h-4"></i>
-            <span>เปิดฟอร์ม LINE (LIFF)</span>
-          </a>
-          <button onclick="refreshData()" class="p-2 text-emerald-200 hover:text-white hover:bg-[#064e3b] rounded-lg transition shrink-0" title="รีเฟรชข้อมูล">
-            <i data-lucide="rotate-cw" class="w-5 h-5" id="refresh-icon"></i>
+
+          <button onclick="refreshData()" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition shrink-0" title="ซิงค์ข้อมูลล่าสุดจาก Google Sheet">
+            <i data-lucide="rotate-cw" class="w-3.5 h-3.5" id="refresh-icon"></i>
+            <span class="hidden sm:inline">ซิงค์ชีต</span>
           </button>
         </div>
+      </header>
 
-      </div>
+      <!-- MAIN CONTAINER -->
+      <main class="flex-1 w-full max-w-[1440px] mx-auto p-4 sm:p-6 lg:p-7 space-y-6">
 
-      <!-- MAIN NAVIGATION TABS (DARK GREEN BAR) -->
-      <nav class="flex space-x-2 sm:space-x-3 -mb-px text-xs font-medium border-t border-[#064e3b] overflow-x-auto custom-scroll">
-        <button onclick="switchTab('overview')" id="tab-btn-overview" class="py-3 px-1 border-b-2 border-amber-400 text-amber-300 flex items-center space-x-1.5 whitespace-nowrap">
-          <i data-lucide="layout-grid" class="w-3.5 h-3.5"></i>
-          <span>ภาพรวมรายเฟส (Phase Overview)</span>
-        </button>
-        <button onclick="switchTab('project')" id="tab-btn-project" class="py-3 px-1 border-b-2 border-transparent text-emerald-200/80 hover:text-white hover:border-emerald-400 flex items-center space-x-1.5 whitespace-nowrap">
-          <i data-lucide="trending-up" class="w-3.5 h-3.5"></i>
-          <span>เจาะลึกรายโครงการ & S-Curve</span>
-        </button>
-        <button onclick="switchTab('comparison')" id="tab-btn-comparison" class="py-3 px-1 border-b-2 border-transparent text-emerald-200/80 hover:text-white hover:border-emerald-400 flex items-center space-x-1.5 whitespace-nowrap">
-          <i data-lucide="bar-chart-3" class="w-3.5 h-3.5"></i>
-          <span>กราฟเปรียบเทียบ & การวิเคราะห์</span>
-        </button>
-        <button onclick="switchTab('issues')" id="tab-btn-issues" class="py-3 px-1 border-b-2 border-transparent text-emerald-200/80 hover:text-white hover:border-emerald-400 flex items-center space-x-1.5 whitespace-nowrap">
-          <i data-lucide="alert-triangle" class="w-3.5 h-3.5 text-amber-300"></i>
-          <span>รายงานปัญหาประจำสัปดาห์ (Weekly Issues)</span>
-          <span id="nav-issue-badge" class="hidden text-[10px] bg-rose-500 text-white font-bold px-1.5 py-0.5 rounded-full ml-1">0</span>
-        </button>
-        <button onclick="switchTab('cctv')" id="tab-btn-cctv" class="py-3 px-1 border-b-2 border-transparent text-emerald-200/80 hover:text-white hover:border-emerald-400 flex items-center space-x-1.5 whitespace-nowrap">
-          <i data-lucide="video" class="w-3.5 h-3.5 text-rose-300"></i>
-          <span>CCTV Real time</span>
-        </button>
-        <button onclick="switchTab('photos')" id="tab-btn-photos" class="py-3 px-1 border-b-2 border-transparent text-emerald-200/80 hover:text-white hover:border-emerald-400 flex items-center space-x-1.5 whitespace-nowrap">
-          <i data-lucide="file-text" class="w-3.5 h-3.5 text-amber-300"></i>
-          <span>รายงานโครงการ</span>
-        </button>
-        <button onclick="switchTab('integration')" id="tab-btn-integration" class="py-3 px-1 border-b-2 border-transparent text-emerald-200/80 hover:text-white hover:border-emerald-400 flex items-center space-x-1.5 whitespace-nowrap">
-          <i data-lucide="settings" class="w-3.5 h-3.5"></i>
-          <span>เชื่อมต่อ LINE & Google Sheets</span>
-        </button>
-      </nav>
-
-    </div>
-  </header>
-
-  <!-- MAIN CONTAINER -->
-  <main class="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
-
-    <!-- KPI SUMMARY METRIC CARDS -->
-    <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
-      
-      <!-- Card 1: Projects Total -->
-      <div class="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-sm flex items-center justify-between">
-        <div>
-          <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">โครงการทั้งหมด</p>
-          <h3 class="text-2xl sm:text-3xl font-bold text-slate-800 mt-1" id="kpi-total-projects">-</h3>
-          <p class="text-xs text-slate-500 mt-1 flex items-center gap-1">
-            <i data-lucide="layers" class="w-3.5 h-3.5 text-slate-400"></i>
-            <span id="kpi-phases-count">-</span> เฟส/ล็อต
-          </p>
-        </div>
-        <div class="w-12 h-12 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
-          <i data-lucide="folder-kanban" class="w-6 h-6"></i>
-        </div>
-      </div>
-
-      <!-- Card 2: Total Capacity -->
-      <div class="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-sm flex items-center justify-between">
-        <div>
-          <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">กำลังการผลิตรวม</p>
-          <h3 class="text-2xl sm:text-3xl font-bold text-slate-800 mt-1" id="kpi-total-capacity">-</h3>
-          <p class="text-xs text-slate-500 mt-1 flex items-center gap-1">
-            <i data-lucide="zap" class="w-3.5 h-3.5 text-amber-500"></i>
-            <span id="kpi-capacity-kwp">-</span> kWp
-          </p>
-        </div>
-        <div class="w-12 h-12 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
-          <i data-lucide="zap" class="w-6 h-6"></i>
-        </div>
-      </div>
-
-      <!-- Card 3: Energized Sites (New Requested) -->
-      <div class="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-sm flex items-center justify-between relative overflow-hidden">
-        <div class="absolute -top-6 -right-6 w-20 h-20 bg-amber-500/10 rounded-full blur-xl pointer-events-none"></div>
-        <div>
-          <p class="text-xs font-semibold text-amber-800 uppercase tracking-wider flex items-center gap-1">
-            <span>จ่ายไฟแล้ว (Energize)</span>
-            <span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-ping"></span>
-          </p>
-          <div class="flex items-baseline space-x-1.5 mt-1">
-            <h3 class="text-2xl sm:text-3xl font-extrabold text-amber-600" id="kpi-energized-sites">-</h3>
-            <span class="text-xs font-semibold text-slate-400" id="kpi-energized-pct">(-%)</span>
+        <!-- CYFOCUS UNIFIED 5-COLUMN KPI METRIC PANEL -->
+        <section class="cy-kpi-strip rounded-2xl overflow-hidden grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 divide-y md:divide-y-0 md:divide-x">
+          
+          <!-- KPI 1: Projects Total -->
+          <div class="cy-kpi-cell p-4 sm:p-5 flex flex-col justify-between transition">
+            <div class="flex items-center justify-between">
+              <p class="text-[11px] font-medium text-slate-400">โครงการทั้งหมด</p>
+              <span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">Active</span>
+            </div>
+            <div class="flex items-end justify-between mt-3 gap-2">
+              <div>
+                <h3 class="text-2xl sm:text-3xl font-bold text-slate-900 leading-none tracking-tight" id="kpi-total-projects">-</h3>
+                <p class="text-[11px] text-slate-400 mt-1.5 flex items-center gap-1">
+                  <span id="kpi-phases-count">-</span> เฟส / ล็อต
+                </p>
+              </div>
+              <div class="cy-eq-bars opacity-85" aria-hidden="true">
+                <span style="height:40%;background:#22c55e;"></span>
+                <span style="height:68%;background:#22c55e;"></span>
+                <span style="height:52%;background:#22c55e;"></span>
+                <span style="height:92%;background:#22c55e;"></span>
+                <span style="height:76%;background:#22c55e;"></span>
+                <span style="height:100%;background:#4ade80;"></span>
+              </div>
+            </div>
           </div>
-          <p class="text-xs text-slate-600 mt-1 flex items-center gap-1">
-            <i data-lucide="zap" class="w-3.5 h-3.5 text-amber-500"></i>
-            <span id="kpi-energized-mwp" class="font-bold text-slate-800">- MWp</span>
-            <span class="text-[10px] text-slate-400 font-mono">(T&C เริ่มแล้ว)</span>
-          </p>
-        </div>
-        <div class="w-12 h-12 rounded-xl bg-gradient-to-br from-amber-100 to-amber-50 text-amber-600 border border-amber-200/60 flex items-center justify-center shrink-0 shadow-sm">
-          <i data-lucide="power" class="w-6 h-6"></i>
-        </div>
-      </div>
 
-      <!-- Card 4: Overall Progress -->
-      <div class="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-sm flex items-center justify-between">
-        <div>
-          <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">ผลงานจริง / แผนงาน</p>
-          <div class="flex items-baseline space-x-2 mt-1">
-            <h3 class="text-2xl sm:text-3xl font-bold text-emerald-600" id="kpi-actual-progress">0%</h3>
-            <span class="text-sm font-semibold text-slate-400" id="kpi-planned-progress">/ 0%</span>
+          <!-- KPI 2: Total Capacity -->
+          <div class="cy-kpi-cell p-4 sm:p-5 flex flex-col justify-between transition">
+            <div class="flex items-center justify-between">
+              <p class="text-[11px] font-medium text-slate-400">กำลังการผลิตรวม</p>
+              <i data-lucide="zap" class="w-3.5 h-3.5 text-amber-400"></i>
+            </div>
+            <div class="flex items-end justify-between mt-3 gap-2">
+              <div>
+                <h3 class="text-2xl sm:text-3xl font-bold text-slate-900 leading-none tracking-tight" id="kpi-total-capacity">-</h3>
+                <p class="text-[11px] text-slate-400 mt-1.5 font-mono">
+                  <span id="kpi-capacity-kwp">-</span> kWp
+                </p>
+              </div>
+              <div class="cy-eq-bars opacity-85" aria-hidden="true">
+                <span style="height:55%;background:#f59e0b;"></span>
+                <span style="height:78%;background:#f97316;"></span>
+                <span style="height:46%;background:#f59e0b;"></span>
+                <span style="height:88%;background:#f97316;"></span>
+                <span style="height:64%;background:#fbbf24;"></span>
+                <span style="height:95%;background:#ea580c;"></span>
+              </div>
+            </div>
           </div>
-          <p class="text-xs mt-1" id="kpi-variance-badge">-</p>
-        </div>
-        <div class="w-12 h-12 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
-          <i data-lucide="activity" class="w-6 h-6"></i>
-        </div>
-      </div>
 
-      <!-- Card 5: Project Status -->
-      <div class="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-sm flex items-center justify-between col-span-2 md:col-span-1">
-        <div>
-          <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">สถานะโครงการ</p>
-          <div class="flex items-center space-x-2 mt-1.5">
-            <span class="text-xs font-medium bg-emerald-50 text-emerald-700 px-1.5 py-0.5 rounded-md border border-emerald-200" id="kpi-completed">0 เสร็จ</span>
-            <span class="text-xs font-medium bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded-md border border-blue-200" id="kpi-ontrack">0 ปกติ</span>
-            <span class="text-xs font-medium bg-rose-50 text-rose-700 px-1.5 py-0.5 rounded-md border border-rose-200" id="kpi-delayed">0 ล่าช้า</span>
+          <!-- KPI 3: Energized Sites -->
+          <div class="cy-kpi-cell p-4 sm:p-5 flex flex-col justify-between transition relative overflow-hidden">
+            <div class="flex items-center justify-between">
+              <p class="text-[11px] font-medium text-slate-400 flex items-center gap-1.5">
+                <span>จ่ายไฟแล้ว (Energize)</span>
+                <span class="w-1.5 h-1.5 rounded-full bg-orange-500 animate-ping"></span>
+              </p>
+              <span class="text-[10px] font-mono text-orange-400 font-semibold" id="kpi-energized-pct">(-%)</span>
+            </div>
+            <div class="flex items-end justify-between mt-3 gap-2">
+              <div>
+                <h3 class="text-2xl sm:text-3xl font-bold text-orange-400 leading-none tracking-tight" id="kpi-energized-sites">-</h3>
+                <p class="text-[11px] text-slate-400 mt-1.5 flex items-center gap-1">
+                  <span id="kpi-energized-mwp" class="font-semibold text-slate-700">- MWp</span>
+                  <span class="text-[10px] opacity-70">(T&C)</span>
+                </p>
+              </div>
+              <div class="w-9 h-9 rounded-full border-2 border-orange-500/40 bg-orange-500/10 text-orange-400 flex items-center justify-center shrink-0">
+                <i data-lucide="power" class="w-4 h-4"></i>
+              </div>
+            </div>
           </div>
-          <p class="text-xs text-slate-400 mt-2">อัปเดต: <span id="kpi-update-time">วันนี้</span></p>
-        </div>
-        <div class="w-12 h-12 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center">
-          <i data-lucide="pie-chart" class="w-6 h-6"></i>
-        </div>
-      </div>
 
-    </div>
+          <!-- KPI 4: Overall Progress -->
+          <div class="cy-kpi-cell p-4 sm:p-5 flex flex-col justify-between transition">
+            <div class="flex items-center justify-between">
+              <p class="text-[11px] font-medium text-slate-400">ผลงานจริง / แผนงาน</p>
+              <span class="text-[10px] font-mono text-slate-400" id="kpi-planned-progress">/ 0%</span>
+            </div>
+            <div class="flex items-end justify-between mt-3 gap-2">
+              <div>
+                <h3 class="text-2xl sm:text-3xl font-bold text-emerald-400 leading-none tracking-tight" id="kpi-actual-progress">0%</h3>
+                <p class="text-[11px] mt-1.5" id="kpi-variance-badge">-</p>
+              </div>
+              <div class="w-9 h-9 rounded-full border-2 border-emerald-500/40 bg-emerald-500/10 text-emerald-400 flex items-center justify-center shrink-0">
+                <i data-lucide="activity" class="w-4 h-4"></i>
+              </div>
+            </div>
+          </div>
+
+          <!-- KPI 5: Project Status -->
+          <div class="cy-kpi-cell p-4 sm:p-5 flex flex-col justify-between transition col-span-2 md:col-span-1">
+            <div class="flex items-center justify-between">
+              <p class="text-[11px] font-medium text-slate-400">สถานะโครงการ</p>
+              <span class="text-[10px] text-slate-500 font-mono">อัปเดต <span id="kpi-update-time">วันนี้</span></span>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5 mt-3">
+              <span class="text-[11px] font-semibold bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-md border border-emerald-200" id="kpi-completed">0 เสร็จ</span>
+              <span class="text-[11px] font-semibold bg-blue-50 text-blue-700 px-2 py-0.5 rounded-md border border-blue-200" id="kpi-ontrack">0 ปกติ</span>
+              <span class="text-[11px] font-semibold bg-rose-50 text-rose-700 px-2 py-0.5 rounded-md border border-rose-200" id="kpi-delayed">0 ล่าช้า</span>
+            </div>
+          </div>
+
+        </section>
 
     <!-- ========================================================================= -->
     <!-- TAB 1: PHASE / LOT OVERVIEW -->
@@ -1350,7 +1772,9 @@
 
     </div>
 
-  </main>
+      </main>
+    </div>
+  </div>
 
   <!-- HIDDEN PRINTABLE CONTAINER FOR PDF REPORT -->
   <div id="printable-report" style="position: absolute; left: -99999px; top: 0; width: 210mm; background: #ffffff; z-index: -9999;"></div>
@@ -1840,6 +2264,6 @@
     <span id="toast-msg">บันทึกสำเร็จ</span>
   </div>
 
-  <script src="/static/app.js?v=20261210_v1.13.0"></script>
+  <script src="/static/app.js?v=20261210_v2.0.0"></script>
 </body>
 </html>

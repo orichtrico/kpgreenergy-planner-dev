@@ -28,6 +28,89 @@ function getThailandTodayStr() {
   window.addEventListener(evt, () => { lastUserInteractionTs = Date.now(); }, { passive: true });
 });
 
+// =========================================================================
+// 🎨 CY • FOCUS THEME ENGINE (DARK DEFAULT + 1-CLICK LIGHT TOGGLE) & SIDEBAR
+// =========================================================================
+function isCyDarkMode() {
+  return document.documentElement.classList.contains('cy-dark');
+}
+
+function getCyChartColors() {
+  const dark = isCyDarkMode();
+  return {
+    dark,
+    mode: dark ? 'dark' : 'light',
+    foreColor: dark ? '#a1a1aa' : '#475569',
+    labelColor: dark ? '#d4d4d8' : '#0f172a',
+    mutedColor: dark ? '#8e8d94' : '#64748b',
+    gridColor: dark ? 'rgba(255, 255, 255, 0.07)' : '#f1f5f9',
+    axisBorderColor: dark ? 'rgba(255, 255, 255, 0.14)' : '#cbd5e1',
+    barStrokeColor: dark ? '#141417' : '#ffffff',
+    planColor: dark ? '#f97316' : '#2563eb',
+    actualColor: dark ? '#22c55e' : '#10b981',
+    planSoftColor: dark ? 'rgba(249, 115, 22, 0.45)' : '#93c5fd',
+    actualSoftColor: dark ? 'rgba(34, 197, 94, 0.45)' : '#6ee7b7',
+    delayedColor: dark ? '#ef4444' : '#f43f5e'
+  };
+}
+
+function syncThemeToggleButtons() {
+  const dark = isCyDarkMode();
+  const sideIcon = document.getElementById('sidebar-theme-icon');
+  const sideLabel = document.getElementById('sidebar-theme-label');
+  const topIcon = document.getElementById('topbar-theme-icon');
+
+  if (sideIcon) sideIcon.setAttribute('data-lucide', dark ? 'sun' : 'moon');
+  if (sideLabel) sideLabel.innerText = dark ? 'สลับเป็นโหมดสว่าง' : 'สลับเป็นโหมดมืด CyFocus';
+  if (topIcon) topIcon.setAttribute('data-lucide', dark ? 'sun' : 'moon');
+  if (typeof lucide !== 'undefined') lucide.createIcons();
+}
+
+function toggleTheme() {
+  const html = document.documentElement;
+  if (html.classList.contains('cy-dark')) {
+    html.classList.remove('cy-dark');
+    html.classList.add('cy-light');
+    localStorage.setItem('kpg_theme', 'light');
+  } else {
+    html.classList.remove('cy-light');
+    html.classList.add('cy-dark');
+    localStorage.setItem('kpg_theme', 'dark');
+  }
+  syncThemeToggleButtons();
+  // Immediately re-render charts to match active Dark / Light palette
+  try {
+    if (globalOverview) renderPhaseOverviewTab();
+    if (currentProject) renderProjectDetail();
+    if (currentTab === 'comparison') renderComparisonTab();
+  } catch (e) {}
+}
+
+function toggleMobileSidebar() {
+  const sb = document.getElementById('cy-sidebar');
+  const bd = document.getElementById('cy-sidebar-backdrop');
+  if (!sb) return;
+  const isOpen = !sb.classList.contains('-translate-x-full');
+  if (isOpen) {
+    sb.classList.add('-translate-x-full');
+    if (bd) bd.classList.add('hidden');
+  } else {
+    sb.classList.remove('-translate-x-full');
+    if (bd) bd.classList.remove('hidden');
+  }
+}
+
+function closeMobileSidebar() {
+  const sb = document.getElementById('cy-sidebar');
+  const bd = document.getElementById('cy-sidebar-backdrop');
+  if (sb) sb.classList.add('-translate-x-full');
+  if (bd) bd.classList.add('hidden');
+}
+
+window.toggleTheme = toggleTheme;
+window.toggleMobileSidebar = toggleMobileSidebar;
+window.closeMobileSidebar = closeMobileSidebar;
+
 async function setScurveViewMode(mode) {
   scurveViewMode = mode;
   const cutoffBtn = document.getElementById('scurve-view-cutoff-btn');
@@ -47,6 +130,7 @@ window.setScurveViewMode = setScurveViewMode;
 
 // Initialize on page load
 document.addEventListener('DOMContentLoaded', async () => {
+  syncThemeToggleButtons();
   lucide.createIcons();
   await loadInitialData();
   
@@ -265,6 +349,16 @@ function updateProjectDropdown(projectsList) {
   }
 }
 
+const TAB_BREADCRUMB_TITLES = {
+  overview: 'ภาพรวมรายเฟส (Phase Overview)',
+  project: 'เจาะลึกรายโครงการ & S-Curve',
+  comparison: 'กราฟเปรียบเทียบ & การวิเคราะห์ราย Lot',
+  issues: 'รายงานปัญหาประจำสัปดาห์ (Weekly Issues)',
+  cctv: 'กล้องวงจรปิด CCTV Real-time',
+  photos: 'รายงานโครงการ & ภาพถ่ายความคืบหน้า',
+  integration: 'เชื่อมต่อ LINE Official Account & Google Sheets'
+};
+
 function switchTab(tabId) {
   currentTab = tabId;
   const tabs = ['overview', 'project', 'comparison', 'issues', 'cctv', 'photos', 'integration'];
@@ -275,14 +369,19 @@ function switchTab(tabId) {
     if (el && btn) {
       if (t === tabId) {
         el.classList.remove('hidden');
-        btn.className = 'py-3 px-1 border-b-2 border-amber-400 text-amber-300 flex items-center space-x-2 font-medium whitespace-nowrap';
+        btn.classList.add('cy-active');
       } else {
         el.classList.add('hidden');
-        btn.className = 'py-3 px-1 border-b-2 border-transparent text-emerald-200/80 hover:text-white hover:border-emerald-400 flex items-center space-x-2 font-medium whitespace-nowrap';
+        btn.classList.remove('cy-active');
       }
     }
   });
-  
+
+  const bc = document.getElementById('cy-breadcrumb-title');
+  if (bc) {
+    bc.innerText = TAB_BREADCRUMB_TITLES[tabId] || tabId;
+  }
+  closeMobileSidebar();
   lucide.createIcons();
   
   // Trigger chart resizes with slight delay so DOM layout is visible
@@ -320,6 +419,7 @@ function renderPhaseOverviewTab() {
   const plannedSeries = phases.map(p => p.avg_planned_progress);
   const actualSeries = phases.map(p => p.avg_actual_progress);
   
+  const ct = getCyChartColors();
   const barOptions = {
     series: [
       { name: 'แผนงาน (Planned %)', data: plannedSeries },
@@ -328,10 +428,13 @@ function renderPhaseOverviewTab() {
     chart: {
       type: 'bar',
       height: '100%',
+      background: 'transparent',
+      foreColor: ct.foreColor,
       toolbar: { show: false },
       fontFamily: 'Prompt, sans-serif'
     },
-    colors: ['#3b82f6', '#10b981'],
+    theme: { mode: ct.mode },
+    colors: [ct.planColor, ct.actualColor],
     plotOptions: {
       bar: {
         horizontal: false,
@@ -347,20 +450,25 @@ function renderPhaseOverviewTab() {
       width: 2,
       colors: ['transparent']
     },
+    grid: {
+      borderColor: ct.gridColor,
+      strokeDashArray: 3
+    },
     xaxis: {
       categories: phaseCategories,
-      labels: { style: { fontSize: '11px', colors: '#64748b' } }
+      labels: { style: { fontSize: '11px', colors: ct.foreColor } }
     },
     yaxis: {
       max: 100,
-      title: { text: '% ความก้าวหน้า' },
-      labels: { formatter: val => Math.round(val) + '%' }
+      title: { text: '% ความก้าวหน้า', style: { color: ct.foreColor } },
+      labels: { formatter: val => Math.round(val) + '%', style: { colors: ct.foreColor } }
     },
     fill: { opacity: 1 },
     tooltip: {
+      theme: ct.mode,
       y: { formatter: val => val + '%' }
     },
-    legend: { position: 'top', fontSize: '12px' }
+    legend: { position: 'top', fontSize: '12px', labels: { colors: ct.foreColor } }
   };
   
   const chartEl = document.getElementById('phase-bar-chart');
@@ -374,12 +482,16 @@ function renderPhaseOverviewTab() {
   const donutOptions = {
     series: [globalOverview.completed_count, globalOverview.on_track_count, globalOverview.delayed_count],
     labels: ['เสร็จสมบูรณ์', 'ตามแผนงาน', 'ล่าช้ากว่าแผน'],
-    colors: ['#10b981', '#3b82f6', '#f43f5e'],
+    colors: [ct.actualColor, ct.dark ? '#38bdf8' : '#3b82f6', ct.delayedColor],
     chart: {
       type: 'donut',
       height: 220,
+      background: 'transparent',
+      foreColor: ct.foreColor,
       fontFamily: 'Prompt, sans-serif'
     },
+    theme: { mode: ct.mode },
+    stroke: { show: true, width: 2, colors: [ct.dark ? '#141417' : '#ffffff'] },
     legend: { show: false },
     dataLabels: { enabled: true, formatter: (val) => Math.round(val) + '%' },
     plotOptions: {
@@ -388,11 +500,12 @@ function renderPhaseOverviewTab() {
           size: '70%',
           labels: {
             show: true,
+            value: { color: ct.labelColor },
             total: {
               show: true,
               label: 'โครงการ',
               fontSize: '12px',
-              color: '#64748b',
+              color: ct.foreColor,
               formatter: () => globalOverview.total_projects
             }
           }
@@ -748,6 +861,7 @@ function renderProjectScurve(scurveData) {
     return;
   }
   
+  const ct = getCyChartColors();
   const options = {
     series: [
       {
@@ -775,18 +889,25 @@ function renderProjectScurve(scurveData) {
       height: '100%',
       type: 'line',
       stacked: false,
+      background: 'transparent',
+      foreColor: ct.foreColor,
       toolbar: {
         show: true,
         tools: { download: true, zoom: true, reset: true }
       },
       fontFamily: 'Prompt, sans-serif'
     },
+    theme: { mode: ct.mode },
+    grid: {
+      borderColor: ct.gridColor,
+      strokeDashArray: 3
+    },
     stroke: {
       width: [3.5, 3.5, 0, 0],
       curve: 'smooth',
       dashArray: [0, 0, 0, 0]
     },
-    colors: ['#2563eb', '#10b981', '#93c5fd', '#6ee7b7'],
+    colors: [ct.planColor, ct.actualColor, ct.planSoftColor, ct.actualSoftColor],
     fill: {
       opacity: [1, 1, 0.35, 0.45]
     },
@@ -796,15 +917,15 @@ function renderProjectScurve(scurveData) {
       labels: {
         rotate: -45,
         rotateAlways: false,
-        style: { fontSize: '10px', colors: '#64748b' }
+        style: { fontSize: '10px', colors: ct.foreColor }
       }
     },
     yaxis: [
       {
-        title: { text: 'Cumulative %' },
+        title: { text: 'Cumulative %', style: { color: ct.foreColor } },
         min: 0,
         max: 100,
-        labels: { formatter: val => Math.round(val) + '%' }
+        labels: { formatter: val => Math.round(val) + '%', style: { colors: ct.foreColor } }
       },
       {
         opposite: true,
@@ -814,10 +935,10 @@ function renderProjectScurve(scurveData) {
       },
       {
         opposite: true,
-        title: { text: 'Weekly %' },
+        title: { text: 'Weekly %', style: { color: ct.foreColor } },
         min: 0,
         max: 30,
-        labels: { formatter: val => val ? val.toFixed(1) + '%' : '' }
+        labels: { formatter: val => val ? val.toFixed(1) + '%' : '', style: { colors: ct.foreColor } }
       },
       {
         opposite: true,
@@ -827,6 +948,7 @@ function renderProjectScurve(scurveData) {
       }
     ],
     tooltip: {
+      theme: ct.mode,
       shared: true,
       intersect: false,
       y: {
@@ -840,7 +962,8 @@ function renderProjectScurve(scurveData) {
     },
     legend: {
       position: 'top',
-      fontSize: '12px'
+      fontSize: '12px',
+      labels: { colors: ct.foreColor }
     }
   };
   
@@ -1332,6 +1455,7 @@ async function renderComparisonTab() {
     }
   }
 
+  const ct = getCyChartColors();
   const scurveOptions = {
     series: [
       {
@@ -1346,13 +1470,16 @@ async function renderComparisonTab() {
     chart: {
       height: 320,
       type: 'line',
+      background: 'transparent',
+      foreColor: ct.foreColor,
       toolbar: {
         show: true,
         tools: { download: true, selection: false, zoom: true, zoomin: true, zoomout: true, pan: true, reset: true }
       },
       fontFamily: 'Prompt, sans-serif'
     },
-    colors: ['#2563eb', '#10b981'], // Plan: Blue (#2563eb), Actual: Green (#10b981)
+    theme: { mode: ct.mode },
+    colors: [ct.planColor, ct.actualColor],
     stroke: {
       width: [3, 3.5],
       curve: 'smooth',
@@ -1368,17 +1495,18 @@ async function renderComparisonTab() {
       labels: {
         rotate: -45,
         rotateAlways: displayedLabels.length > 12,
-        style: { fontSize: '10px', colors: '#64748b' }
+        style: { fontSize: '10px', colors: ct.foreColor }
       },
       tickAmount: Math.min(24, Math.max(1, displayedLabels.length))
     },
     yaxis: {
       min: 0,
       max: 100,
-      labels: { formatter: val => `${Math.round(val)}%` },
-      title: { text: '% ความก้าวหน้าสะสม', style: { fontSize: '11px', fontWeight: 600, color: '#475569' } }
+      labels: { formatter: val => `${Math.round(val)}%`, style: { colors: ct.foreColor } },
+      title: { text: '% ความก้าวหน้าสะสม', style: { fontSize: '11px', fontWeight: 600, color: ct.foreColor } }
     },
     tooltip: {
+      theme: ct.mode,
       shared: true,
       intersect: false,
       y: {
@@ -1388,10 +1516,11 @@ async function renderComparisonTab() {
     legend: {
       position: 'top',
       horizontalAlign: 'right',
-      fontSize: '12px'
+      fontSize: '12px',
+      labels: { colors: ct.foreColor }
     },
     grid: {
-      borderColor: '#f1f5f9',
+      borderColor: ct.gridColor,
       strokeDashArray: 3
     },
     annotations: {
@@ -1439,11 +1568,18 @@ async function renderComparisonTab() {
     chart: {
       type: 'bar',
       height: 440,
+      background: 'transparent',
+      foreColor: ct.foreColor,
       toolbar: { 
         show: true, 
         tools: { download: true, selection: false, zoom: false, zoomin: false, zoomout: false, pan: false } 
       },
       fontFamily: 'Prompt, sans-serif'
+    },
+    theme: { mode: ct.mode },
+    grid: {
+      borderColor: ct.gridColor,
+      strokeDashArray: 3
     },
     plotOptions: {
       bar: {
@@ -1453,29 +1589,30 @@ async function renderComparisonTab() {
         dataLabels: { position: 'top' }
       }
     },
-    colors: ['#2563eb', '#10b981'], // Plan: Blue (#2563eb), Actual: Green (#10b981)
+    colors: [ct.planColor, ct.actualColor],
     dataLabels: {
       enabled: sites.length <= 32,
       offsetY: -18,
-      style: { fontSize: '9px', fontWeight: 700, colors: ['#0f172a'] },
+      style: { fontSize: '9px', fontWeight: 700, colors: [ct.labelColor] },
       formatter: val => (val !== null && val !== undefined) ? `${Math.round(val)}%` : '0%'
     },
-    stroke: { show: true, width: 1, colors: ['#fff'] },
+    stroke: { show: true, width: 1, colors: [ct.barStrokeColor] },
     xaxis: {
       categories: categories,
       labels: {
         rotate: -45,
         rotateAlways: sites.length > 6,
-        style: { fontSize: '11px', fontWeight: 600, colors: '#0f172a' }
+        style: { fontSize: '11px', fontWeight: 600, colors: ct.labelColor }
       },
-      axisBorder: { show: true, color: '#cbd5e1' }
+      axisBorder: { show: true, color: ct.axisBorderColor }
     },
     yaxis: {
       max: selectedMode === 'cumulative' ? 100 : undefined,
-      labels: { formatter: val => `${Math.round(val)}%` },
-      title: { text: '% ความก้าวหน้า', style: { fontSize: '11px', fontWeight: 600, color: '#475569' } }
+      labels: { formatter: val => `${Math.round(val)}%`, style: { colors: ct.foreColor } },
+      title: { text: '% ความก้าวหน้า', style: { fontSize: '11px', fontWeight: 600, color: ct.foreColor } }
     },
     tooltip: {
+      theme: ct.mode,
       shared: true,
       intersect: false,
       custom: function({ series, seriesIndex, dataPointIndex, w }) {
@@ -1485,19 +1622,24 @@ async function renderComparisonTab() {
         const aVal = series[1][dataPointIndex];
         const diff = (aVal - pVal).toFixed(1);
         const isDelayed = (aVal - pVal) < -0.1;
+        const tipBg = ct.dark ? 'bg-[#18181c] text-zinc-100 border-white/10' : 'bg-white text-slate-900 border-slate-200';
+        const tipDivider = ct.dark ? 'border-white/10' : 'border-slate-100';
+        const tipMuted = ct.dark ? 'text-zinc-400' : 'text-slate-500';
+        const planTxt = ct.dark ? 'text-orange-400' : 'text-blue-700';
+        const actTxt = ct.dark ? 'text-emerald-400' : 'text-emerald-700';
         return `
-          <div class="p-3 bg-white text-slate-900 shadow-xl rounded-xl border border-slate-200 text-xs font-sans min-w-[230px]">
-            <div class="font-bold text-slate-900 border-b pb-1.5 mb-2 flex items-center justify-between">
-              <span class="truncate max-w-[170px] text-sm">${s.name}</span>
-              <span class="text-[10px] px-1.5 py-0.5 bg-amber-50 text-amber-800 rounded font-semibold">${s.lot || '-'}</span>
+          <div class="p-3 ${tipBg} shadow-xl rounded-xl border text-xs font-sans min-w-[230px]">
+            <div class="font-bold border-b ${tipDivider} pb-1.5 mb-2 flex items-center justify-between gap-2">
+              <span class="truncate max-w-[170px] text-sm">${escapeHtml(s.name)}</span>
+              <span class="text-[10px] px-1.5 py-0.5 bg-amber-500/20 text-amber-400 rounded font-semibold">${escapeHtml(s.lot || '-')}</span>
             </div>
             <div class="space-y-1.5 text-[11px]">
-              <div class="flex justify-between items-center"><span class="text-slate-500">ขนาดกำลังผลิต:</span> <span class="font-bold font-mono text-amber-600">${Number(s.capacity_kwp).toLocaleString()} kWp</span></div>
-              <div class="flex justify-between items-center"><span class="text-slate-500">แผนงาน (% Plan):</span> <span class="font-bold font-mono text-[#043327]">${Number(pVal).toFixed(1)}%</span></div>
-              <div class="flex justify-between items-center"><span class="text-slate-500">ผลงานจริง (% Actual):</span> <span class="font-bold font-mono text-[#d97706]">${Number(aVal).toFixed(1)}%</span></div>
-              <div class="flex justify-between items-center pt-1.5 border-t border-slate-100">
-                <span class="text-slate-500 font-medium">ผลต่าง (Variance):</span> 
-                <span class="font-bold font-mono ${isDelayed ? 'text-rose-600' : 'text-emerald-600'}">${diff > 0 ? '+' : ''}${diff}%</span>
+              <div class="flex justify-between items-center"><span class="${tipMuted}">ขนาดกำลังผลิต:</span> <span class="font-bold font-mono text-amber-400">${Number(s.capacity_kwp).toLocaleString()} kWp</span></div>
+              <div class="flex justify-between items-center"><span class="${tipMuted}">แผนงาน (% Plan):</span> <span class="font-bold font-mono ${planTxt}">${Number(pVal).toFixed(1)}%</span></div>
+              <div class="flex justify-between items-center"><span class="${tipMuted}">ผลงานจริง (% Actual):</span> <span class="font-bold font-mono ${actTxt}">${Number(aVal).toFixed(1)}%</span></div>
+              <div class="flex justify-between items-center pt-1.5 border-t ${tipDivider}">
+                <span class="${tipMuted} font-medium">ผลต่าง (Variance):</span> 
+                <span class="font-bold font-mono ${isDelayed ? 'text-rose-400' : 'text-emerald-400'}">${diff > 0 ? '+' : ''}${diff}%</span>
               </div>
             </div>
           </div>
