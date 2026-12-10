@@ -1024,7 +1024,118 @@
     <!-- TAB 5: INTEGRATION & SETTINGS -->
     <!-- ========================================================================= -->
     <div id="tab-integration" class="hidden space-y-6">
-      
+
+      <!-- LINE OA DAILY 00:00 SUMMARY NOTIFICATION CARD -->
+      <div class="bg-white p-6 rounded-2xl border border-emerald-200/90 shadow-sm space-y-5">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+          <div class="flex items-center space-x-3">
+            <div class="w-11 h-11 rounded-2xl bg-[#06C755]/15 text-[#06C755] flex items-center justify-center shrink-0">
+              <i data-lucide="bell-ring" class="w-6 h-6"></i>
+            </div>
+            <div>
+              <div class="flex flex-wrap items-center gap-2">
+                <h3 class="font-bold text-slate-900 text-base">แจ้งเตือนสรุปไซต์ที่เปลี่ยนแปลงเข้า LINE Official Account (ทุกวัน 00:00 น.)</h3>
+                <span id="line-daily-trigger-pill" class="px-2.5 py-0.5 text-[11px] font-bold rounded-full bg-slate-100 text-slate-600">กำลังตรวจสอบสถานะ...</span>
+              </div>
+              <p class="text-xs text-slate-500 mt-0.5">ทำงานอัตโนมัติบน Google Apps Script เวลา 00:00 น. ทุกคืน (ฟรี 100%, ไม่กินชั่วโมง Render) — ส่งแบบข้อความ Text คัดลอกต่อได้ทันที และยืนยันทุกวันแม้ไม่มีไซต์เปลี่ยน</p>
+            </div>
+          </div>
+          <button type="button" onclick="loadLineDailyStatus()" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold shrink-0 flex items-center gap-1.5">
+            <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+            <span>เช็กสถานะ</span>
+          </button>
+        </div>
+
+        <!-- Status Overview Strip -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+            <p class="text-[11px] text-slate-500">สถานะ LINE Token</p>
+            <p class="font-bold text-slate-800 mt-0.5 font-mono truncate" id="line-daily-token-status">-</p>
+          </div>
+          <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+            <p class="text-[11px] text-slate-500">โหมดปลายทาง</p>
+            <p class="font-bold text-slate-800 mt-0.5 truncate" id="line-daily-mode-status">-</p>
+          </div>
+          <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+            <p class="text-[11px] text-slate-500">จุดอ้างอิงเทียบรายวัน (Baseline)</p>
+            <p class="font-bold text-slate-800 mt-0.5 font-mono truncate" id="line-daily-baseline-status">-</p>
+          </div>
+          <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+            <p class="text-[11px] text-slate-500">ส่งล่าสุด</p>
+            <p class="font-bold text-emerald-700 mt-0.5 font-mono truncate" id="line-daily-lastsent-status">-</p>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs">
+          <!-- Left: Credentials & Controls -->
+          <div class="space-y-3.5 p-4 rounded-2xl bg-slate-50 border border-slate-200/80">
+            <h4 class="font-bold text-slate-800 text-sm flex items-center gap-1.5">
+              <i data-lucide="key-round" class="w-4 h-4 text-emerald-600"></i>
+              <span>ตั้งค่าเชื่อมต่อ LINE Official Account (เก็บปลอดภัยบน Google Apps Script)</span>
+            </h4>
+
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">1. Channel Access Token (Long-lived จาก LINE Developers)</label>
+              <input type="password" id="line-daily-token-input" placeholder="วาง Channel Access Token ที่นี่ (เว้นว่างหากใช้ค่าเดิม)" class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono focus:ring-2 focus:ring-emerald-500 focus:outline-none">
+            </div>
+
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">2. Group ID หรือ User ID ปลายทาง <span class="text-slate-400 font-normal">(เว้นว่าง = Broadcast ถึงเพื่อน OA ทุกคน)</span></label>
+              <input type="text" id="line-daily-target-input" placeholder="เช่น Cxxxxxxxxxx (Group ID) หรือเว้นว่างเพื่อส่งแบบ Broadcast" class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono focus:ring-2 focus:ring-emerald-500 focus:outline-none">
+            </div>
+
+            <div class="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80 text-[11px] text-emerald-950 space-y-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-semibold">🔗 Webhook URL (สำหรับให้บอทตอบ Group ID อัตโนมัติเมื่อเชิญเข้ากลุ่ม หรือพิมพ์ /id):</span>
+                <button type="button" onclick="copyLineWebhookUrl()" class="px-2 py-0.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold shrink-0">คัดลอก URL</button>
+              </div>
+              <code id="line-webhook-url-text" class="block bg-white px-2 py-1 rounded border border-emerald-200 font-mono text-[10px] text-emerald-800 break-all">https://kpgreenergy-planner-dev01.onrender.com/api/line-webhook</code>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2 pt-1">
+              <button type="button" onclick="saveLineDailyConfig()" id="btn-save-line-daily" class="px-3.5 py-2 rounded-xl bg-[#043327] hover:bg-[#064e3b] text-white font-semibold flex items-center gap-1.5 shadow-sm">
+                <i data-lucide="save" class="w-3.5 h-3.5"></i>
+                <span>บันทึกตั้งค่า LINE</span>
+              </button>
+              <button type="button" onclick="toggleLineDailyTrigger(true)" id="btn-enable-line-trigger" class="px-3.5 py-2 rounded-xl bg-[#06C755] hover:bg-[#05b34c] text-white font-bold flex items-center gap-1.5 shadow-sm">
+                <i data-lucide="clock" class="w-3.5 h-3.5"></i>
+                <span>เปิดส่งอัตโนมัติ 00:00 น.</span>
+              </button>
+              <button type="button" onclick="toggleLineDailyTrigger(false)" id="btn-disable-line-trigger" class="px-3 py-2 rounded-xl bg-slate-200 hover:bg-rose-100 hover:text-rose-700 text-slate-700 font-semibold flex items-center gap-1">
+                <i data-lucide="bell-off" class="w-3.5 h-3.5"></i>
+                <span>ปิดส่งอัตโนมัติ</span>
+              </button>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/80">
+              <button type="button" onclick="previewDailyLineSummary()" id="btn-preview-line-daily" class="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold flex items-center gap-1.5 shadow-sm">
+                <i data-lucide="eye" class="w-3.5 h-3.5"></i>
+                <span>ดูตัวอย่างสรุปวันนี้</span>
+              </button>
+              <button type="button" onclick="sendTestDailyLineSummary()" id="btn-test-line-daily" class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold flex items-center gap-1.5 shadow-sm">
+                <i data-lucide="send" class="w-3.5 h-3.5"></i>
+                <span>ทดสอบส่งเข้า LINE ทันที</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Right: Live Text Preview & Copy -->
+          <div class="space-y-2.5 flex flex-col">
+            <div class="flex items-center justify-between">
+              <h4 class="font-bold text-slate-800 text-sm flex items-center gap-1.5">
+                <i data-lucide="file-text" class="w-4 h-4 text-blue-600"></i>
+                <span>ตัวอย่างข้อความสรุปที่จะส่งเข้า LINE (แบบ Text คัดลอกต่อได้)</span>
+              </h4>
+              <button type="button" onclick="copyLinePreviewText()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-[11px] font-semibold flex items-center gap-1">
+                <i data-lucide="copy" class="w-3 h-3"></i>
+                <span>คัดลอกข้อความ</span>
+              </button>
+            </div>
+            <pre id="line-daily-preview-box" class="flex-1 min-h-[210px] max-h-[310px] overflow-y-auto custom-scroll p-3.5 rounded-2xl bg-slate-900 text-emerald-300 font-sans text-xs whitespace-pre-wrap leading-relaxed border border-slate-700">กดปุ่ม "ดูตัวอย่างสรุปวันนี้" เพื่อดึงข้อความสรุปการเปลี่ยนแปลงล่าสุดจาก Google Sheet...</pre>
+          </div>
+        </div>
+      </div>
+
       <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
         
         <!-- LINE LIFF Integration Card -->
@@ -1729,6 +1840,6 @@
     <span id="toast-msg">บันทึกสำเร็จ</span>
   </div>
 
-  <script src="/static/app.js?v=20261210_v1.12.0"></script>
+  <script src="/static/app.js?v=20261210_v1.13.0"></script>
 </body>
 </html>

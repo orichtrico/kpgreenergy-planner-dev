@@ -1500,6 +1500,157 @@ async def get_gas_code():
             return {"code": f.read()}
     return {"code": "// Google Apps Script template"}
 
+# =========================================================================
+# LINE OFFICIAL ACCOUNT DAILY 00:00 SUMMARY PROXY & WEBHOOK ENDPOINTS
+# =========================================================================
+def _get_gas_webapp_url() -> str:
+    url = getattr(engine, "google_sheet_webapp_url", "") or DEFAULT_WEBAPP_URL
+    if not url or "script.google.com" not in url:
+        raise HTTPException(status_code=400, detail="ยังไม่ได้ตั้งค่า Google Apps Script Web App URL")
+    return url
+
+@app.get("/api/line-daily/status")
+async def line_daily_status():
+    target_url = _get_gas_webapp_url()
+    try:
+        sep = "&" if "?" in target_url else "?"
+        r = requests.get(f"{target_url}{sep}action=line_daily_status", timeout=25, allow_redirects=True)
+        if r.status_code == 200:
+            data = r.json()
+            if data.get("status") == "success" and "token_configured" in data:
+                return data
+            return {
+                "status": "needs_script_update",
+                "token_configured": False,
+                "trigger_enabled": False,
+                "message": "กรุณาอัปเดตโค้ด google_apps_script.js เวอร์ชันใหม่ (Ver 1.13) ลงใน Google Sheet และกด Deploy New version ก่อนใช้งานครับ"
+            }
+        raise HTTPException(status_code=502, detail=f"Apps Script HTTP {r.status_code}")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"ไม่สามารถเชื่อมต่อ Apps Script ได้: {e}")
+
+@app.get("/api/line-daily/preview")
+async def line_daily_preview():
+    target_url = _get_gas_webapp_url()
+    try:
+        sep = "&" if "?" in target_url else "?"
+        r = requests.get(f"{target_url}{sep}action=line_daily_preview", timeout=30, allow_redirects=True)
+        if r.status_code == 200:
+            data = r.json()
+            if "message_text" in data:
+                return data
+            raise HTTPException(status_code=400, detail="Apps Script ใน Google Sheet ยังเป็นเวอร์ชันเก่า กรุณาอัปเดตโค้ด google_apps_script.js และ Deploy New version ก่อนครับ")
+        raise HTTPException(status_code=502, detail=f"Apps Script HTTP {r.status_code}")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"ไม่สามารถดึงตัวอย่างสรุปได้: {e}")
+
+@app.post("/api/line-daily/config")
+async def line_daily_config(request: Request):
+    body = await request.json()
+    pwd = str(body.get("password") or "").strip()
+    if EDITOR_PASSWORD and pwd != EDITOR_PASSWORD:
+        raise HTTPException(status_code=401, detail="รหัสผ่านไม่ถูกต้อง กรุณาระบุรหัสผ่านผู้แก้ไข (Editor Password)")
+    target_url = _get_gas_webapp_url()
+    payload = {
+        "action": "line_daily_config",
+        "line_channel_access_token": str(body.get("line_channel_access_token") or "").strip(),
+        "line_target_id": str(body.get("line_target_id") or "").strip()
+    }
+    try:
+        r = requests.post(target_url, json=payload, timeout=25, allow_redirects=True)
+        res = r.json()
+        if res.get("status") != "success":
+            raise HTTPException(status_code=400, detail=res.get("message") or "บันทึกไม่สำเร็จ (ตรวจสอบว่าอัปเดต Apps Script เป็นเวอร์ชันล่าสุดแล้ว)")
+        return res
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"เชื่อมต่อ Apps Script ไม่สำเร็จ: {e}")
+
+@app.post("/api/line-daily/send")
+async def line_daily_send(request: Request):
+    body = await request.json()
+    pwd = str(body.get("password") or "").strip()
+    if EDITOR_PASSWORD and pwd != EDITOR_PASSWORD:
+        raise HTTPException(status_code=401, detail="รหัสผ่านไม่ถูกต้อง กรุณาระบุรหัสผ่านผู้แก้ไข (Editor Password)")
+    target_url = _get_gas_webapp_url()
+    payload = {
+        "action": "line_daily_send",
+        "is_test": bool(body.get("is_test", True))
+    }
+    try:
+        r = requests.post(target_url, json=payload, timeout=35, allow_redirects=True)
+        res = r.json()
+        if res.get("status") != "success":
+            raise HTTPException(status_code=400, detail=res.get("message") or "ส่งข้อความเข้า LINE ไม่สำเร็จ")
+        return res
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"เกิดข้อผิดพลาดขณะส่ง LINE: {e}")
+
+@app.post("/api/line-daily/trigger")
+async def line_daily_toggle_trigger(request: Request):
+    body = await request.json()
+    pwd = str(body.get("password") or "").strip()
+    if EDITOR_PASSWORD and pwd != EDITOR_PASSWORD:
+        raise HTTPException(status_code=401, detail="รหัสผ่านไม่ถูกต้อง กรุณาระบุรหัสผ่านผู้แก้ไข (Editor Password)")
+    target_url = _get_gas_webapp_url()
+    payload = {
+        "action": "line_daily_toggle_trigger",
+        "enable": bool(body.get("enable", True))
+    }
+    try:
+        r = requests.post(target_url, json=payload, timeout=25, allow_redirects=True)
+        res = r.json()
+        if res.get("status") != "success":
+            raise HTTPException(status_code=400, detail=res.get("message") or "ตั้งเวลาไม่สำเร็จ")
+        return res
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"เกิดข้อผิดพลาดขณะตั้งเวลา: {e}")
+
+@app.post("/api/line-daily/reset-baseline")
+async def line_daily_reset_baseline(request: Request):
+    body = await request.json()
+    pwd = str(body.get("password") or "").strip()
+    if EDITOR_PASSWORD and pwd != EDITOR_PASSWORD:
+        raise HTTPException(status_code=401, detail="รหัสผ่านไม่ถูกต้อง กรุณาระบุรหัสผ่านผู้แก้ไข (Editor Password)")
+    target_url = _get_gas_webapp_url()
+    try:
+        r = requests.post(target_url, json={"action": "line_daily_reset_baseline"}, timeout=30, allow_redirects=True)
+        return r.json()
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"เกิดข้อผิดพลาด: {e}")
+
+@app.post("/api/line-webhook")
+async def line_messaging_webhook(request: Request):
+    """
+    Receives LINE Official Account Messaging API Webhooks.
+    Always responds HTTP 200 immediately (passes LINE Console Verify), then forwards events to Apps Script
+    in the background to auto-capture Group ID / reply '/id'.
+    """
+    try:
+        body = await request.json()
+    except:
+        body = {}
+    events = body.get("events", [])
+    if isinstance(events, list) and len(events) > 0:
+        target_url = getattr(engine, "google_sheet_webapp_url", "") or DEFAULT_WEBAPP_URL
+        if target_url and "script.google.com" in target_url:
+            def _fwd():
+                try:
+                    requests.post(target_url, json={"events": events}, timeout=20, allow_redirects=True)
+                except Exception as ex:
+                    print(f"[LINE Webhook Forward Warning] {ex}")
+            threading.Thread(target=_fwd, daemon=True).start()
+    return {"status": "ok"}
+
 if __name__ == "__main__":
     import uvicorn
     port = int(os.environ.get("PORT", 8000))

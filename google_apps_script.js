@@ -296,6 +296,12 @@ function doGet(e) {
         const ss = SpreadsheetApp.getActiveSpreadsheet();
         return createJsonResponse({ status: 'success', sheets: ss.getSheets().map(s => s.getName()) });
       }
+      if (e.parameter.action === 'line_daily_status') {
+        return createJsonResponse(getLineDailyStatusObj());
+      }
+      if (e.parameter.action === 'line_daily_preview') {
+        return createJsonResponse(buildDailyLineSummaryPreview(false));
+      }
     }
     return createJsonResponse({ status: 'success', message: 'KPGreenergy 2-Way Sync Web App is Live and Ready!' });
   } catch (err) {
@@ -304,7 +310,7 @@ function doGet(e) {
 }
 
 /**
- * 3. POST Request: บันทึกข้อมูลกลับลง Google Sheet
+ * 3. POST Request: บันทึกข้อมูลกลับลง Google Sheet + รับ Webhook จาก LINE Official Account
  */
 function doPost(e) {
   try {
@@ -317,6 +323,36 @@ function doPost(e) {
       }
     } else {
       data = e.parameter;
+    }
+
+    // รองรับ LINE Messaging API Webhook (สำหรับดึง Group ID / User ID อัตโนมัติ)
+    if (data && Array.isArray(data.events)) {
+      return handleLineWebhookEvents(data.events);
+    }
+
+    if (data && data.action === 'line_daily_config') {
+      return handleLineDailyConfig(data);
+    }
+
+    if (data && data.action === 'line_daily_send') {
+      const isTest = data.is_test === true || data.is_test === 'true' || data.is_test === '1';
+      return createJsonResponse(executeDailyLineSummary(isTest));
+    }
+
+    if (data && data.action === 'line_daily_toggle_trigger') {
+      const enable = data.enable === true || data.enable === 'true' || data.enable === '1';
+      if (enable) {
+        setupDailyLineSummaryTrigger(true);
+      } else {
+        stopDailyLineSummaryTrigger(true);
+      }
+      return createJsonResponse(getLineDailyStatusObj());
+    }
+
+    if (data && data.action === 'line_daily_reset_baseline') {
+      const snap = buildCurrentDailySnapshot();
+      saveDailySnapshotToSheet(snap);
+      return createJsonResponse({ status: 'success', message: 'บันทึกจุดอ้างอิง (Baseline) ใหม่เรียบร้อยแล้ว (' + Object.keys(snap.projects).length + ' ไซต์)', snapshot_time: snap.snapshot_time });
     }
 
     if (data && (data.action === 'update_milestone' || data.action === 'save_progress')) {
@@ -1122,6 +1158,863 @@ function removeOldKeepAliveTriggers() {
 }
 
 /**
+ * =========================================================================
+ * 🔔 ระบบแจ้งเตือนสรุปการเปลี่ยนแปลงรายวันเข้า LINE Official Account (ทุกวัน 00:00 น.)
+ * =========================================================================
+ * - ใช้ LINE Messaging API (ฟรี 300 ข้อความ/เดือน — ส่งวันละ 1 รอบ = ฟรี 100%)
+ * - ทำงานบน Google Apps Script เวลา 00:00 น. (Asia/Bangkok) โดยไม่ต้องปลุกเซิร์ฟเวอร์ Render
+ * - เปรียบเทียบข้อมูลจริงทุกไซต์ (MASTER + Progress + Weekly_Issues) เทียบกับจุดอ้างอิงเมื่อวาน
+ * - หากวันไหนไม่มีไซต์เปลี่ยนแปลง จะส่งข้อความยืนยันสั้นๆ ว่าระบบทำงานปกติ
+ */
+
+const LINE_SNAPSHOT_SHEET_NAME = 'LINE_Daily_Snapshot';
+const DASHBOARD_PUBLIC_URL = 'https://kpgreenergy-planner-dev01.onrender.com';
+
+function _getLineProps() {
+  return PropertiesService.getScriptProperties();
+}
+
+function _parsePct01(raw) {
+  if (raw === null || raw === undefined || raw === '' || raw === '-') return 0;
+  if (typeof raw === 'number') {
+    const v = raw > 1.0001 ? raw / 100.0 : raw;
+    return Math.max(0, Math.min(1, v));
+  }
+  const s = String(raw).trim();
+  if (!s || s === '-') return 0;
+  const hasPct = s.includes('%');
+  const clean = s.replace(/%/g, '').replace(/,/g, '').trim();
+  const n = parseFloat(clean);
+  if (isNaN(n)) return 0;
+  const v = (hasPct || Math.abs(n) > 1.0001) ? n / 100.0 : n;
+  return Math.max(0, Math.min(1, v));
+}
+
+function _isCcSite(lotStr, nameStr) {
+  const l = String(lotStr || '').trim().toUpperCase();
+  const n = String(nameStr || '').trim().toUpperCase();
+  return l.startsWith('CC') || n.includes(' CC') || n.endsWith('CC') || n.includes('ยกเลิก');
+}
+
+function _formatThaiDateLabel(dateObj) {
+  const months = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+  const ymd = Utilities.formatDate(dateObj, 'Asia/Bangkok', 'yyyy-MM-dd').split('-');
+  const yBE = parseInt(ymd[0], 10) + 543;
+  const mIdx = parseInt(ymd[1], 10) - 1;
+  const dNum = parseInt(ymd[2], 10);
+  return `${dNum} ${months[mIdx] || ymd[1]} ${yBE}`;
+}
+
+function _shortThaiDate(isoStr) {
+  if (!isoStr || isoStr === '-') return '-';
+  const parts = String(isoStr).split('-');
+  if (parts.length === 3 && parts[0].length === 4) {
+    return `${parts[2]}/${parts[1]}/${parts[0].slice(2)}`;
+  }
+  return String(isoStr);
+}
+
+function _calcPlannedPctTodayForMilestones(milestones, todayYmd) {
+  let totalPlan = 0;
+  const todayMs = new Date(todayYmd + 'T00:00:00Z').getTime();
+  for (let i = 0; i < milestones.length; i++) {
+    const m = milestones[i];
+    if (!m.w || m.w <= 0 || !m.ps || !m.pf) continue;
+    const sMs = new Date(m.ps + 'T00:00:00Z').getTime();
+    const fMs = new Date(m.pf + 'T00:00:00Z').getTime();
+    if (isNaN(sMs) || isNaN(fMs)) continue;
+    const effS = Math.min(sMs, fMs);
+    const effF = Math.max(sMs, fMs);
+    if (todayMs >= effF) {
+      totalPlan += m.w;
+    } else if (todayMs > effS) {
+      const ratio = Math.min(1, Math.max(0, (todayMs - effS) / Math.max(86400000, effF - effS)));
+      totalPlan += ratio * m.w;
+    }
+  }
+  return Math.round(Math.min(100, totalPlan * 100) * 100) / 100;
+}
+
+/**
+ * อ่านข้อมูลจริงสดจากแท็บ MASTER + Progress + Weekly_Issues สร้าง Snapshot ปัจจุบัน
+ */
+function buildCurrentDailySnapshot() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const planSheet = ss.getSheetByName('MASTER') || findPlanSheet(ss);
+  const progSheet = findProgressSheet(ss);
+  const now = new Date();
+  const snapshotTime = Utilities.formatDate(now, 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss');
+  const todayYmd = Utilities.formatDate(now, 'Asia/Bangkok', 'yyyy-MM-dd');
+
+  const projects = {};
+  const milestoneHeaders = [];
+
+  // 1. อ่านจากแท็บ MASTER (แถว 5 เป็นต้นไป)
+  if (planSheet) {
+    const lastRow = planSheet.getLastRow();
+    const lastCol = Math.min(planSheet.getLastColumn(), 110);
+    if (lastRow >= 5 && lastCol >= 7) {
+      const headerRow = planSheet.getRange(2, 1, 1, lastCol).getValues()[0];
+      for (let mIdx = 0; mIdx < 33; mIdx++) {
+        const c = 7 + (mIdx * 3);
+        milestoneHeaders.push(String((c < headerRow.length ? headerRow[c] : '') || ('Milestone ' + (mIdx + 1))).trim());
+      }
+      const vals = planSheet.getRange(5, 1, lastRow - 4, lastCol).getValues();
+      for (let r = 0; r < vals.length; r++) {
+        const row = vals[r];
+        const name = String(row[2] || '').trim();
+        const lot = String(row[3] || '').trim();
+        if (!name || name === 'รายชื่อ' || name === 'None') continue;
+        if (_isCcSite(lot, name)) continue;
+        const cap = parseFloat(String(row[4] || '0').replace(/,/g, '')) || 0;
+        const key = name.toLowerCase().replace(/\s+/g, '');
+
+        const msList = [];
+        for (let mIdx = 0; mIdx < 33; mIdx++) {
+          const c = 7 + (mIdx * 3);
+          const ps = c < row.length ? formatSheetDate(row[c]) : '';
+          const pf = (c + 1) < row.length ? formatSheetDate(row[c + 1]) : '';
+          const w = (c + 2) < row.length ? Math.round(_parsePct01(row[c + 2]) * 100000) / 100000 : 0;
+          msList.push({ n: milestoneHeaders[mIdx] || ('M' + (mIdx + 1)), w: w, ps: ps, pf: pf, as: '', af: '', ap: 0 });
+        }
+
+        projects[key] = {
+          key: key,
+          name: name,
+          lot: lot || 'Lot 1',
+          capacity: Math.round(cap * 100) / 100,
+          actual_pct: 0,
+          planned_pct: _calcPlannedPctTodayForMilestones(msList, todayYmd),
+          milestones: msList
+        };
+      }
+    }
+  }
+
+  // 2. อ่านผลงานจริงจากแท็บ Progress (แถว 6 เป็นต้นไป)
+  if (progSheet) {
+    const lastRow = progSheet.getLastRow();
+    const lastCol = Math.min(progSheet.getLastColumn(), 110);
+    if (lastRow >= 6 && lastCol >= 7) {
+      const vals = progSheet.getRange(6, 1, lastRow - 5, lastCol).getValues();
+      for (let r = 0; r < vals.length; r++) {
+        const row = vals[r];
+        const name = String(row[3] || '').trim();
+        const lot = String(row[4] || '').trim();
+        if (!name || name === 'รายชื่อ' || name === 'None') continue;
+        if (_isCcSite(lot, name)) continue;
+        const key = name.toLowerCase().replace(/\s+/g, '');
+        const prj = projects[key];
+        if (!prj) continue;
+
+        let totalAct = 0;
+        for (let mIdx = 0; mIdx < 33; mIdx++) {
+          const c = 7 + (mIdx * 3);
+          const m = prj.milestones[mIdx];
+          if (!m || c + 2 >= row.length) continue;
+          const asDate = formatSheetDate(row[c]);
+          const afDate = formatSheetDate(row[c + 1]);
+          const apVal = Math.round(_parsePct01(row[c + 2]) * 10000) / 10000;
+          m.as = asDate;
+          m.af = apVal >= 1.0 ? afDate : '';
+          m.ap = apVal;
+          totalAct += apVal * m.w;
+        }
+        prj.actual_pct = Math.round(Math.min(100, totalAct * 100) * 100) / 100;
+      }
+    }
+  }
+
+  // 3. คำนวณภาพรวมพอร์ตแบบถ่วงน้ำหนักตาม Capacity
+  let totalCap = 0;
+  let wAct = 0;
+  let wPlan = 0;
+  const prjKeys = Object.keys(projects);
+  for (let i = 0; i < prjKeys.length; i++) {
+    const p = projects[prjKeys[i]];
+    totalCap += p.capacity;
+    wAct += p.actual_pct * p.capacity;
+    wPlan += p.planned_pct * p.capacity;
+  }
+
+  // 4. อ่าน Weekly_Issues
+  const issuesList = getAllIssuesFromSheet();
+  const issuesMap = {};
+  for (let i = 0; i < issuesList.length; i++) {
+    const iss = issuesList[i];
+    issuesMap[iss.id] = {
+      id: iss.id,
+      site_name: iss.site_name,
+      lot: iss.lot,
+      status: iss.status,
+      description: iss.description,
+      action_plan: iss.action_plan
+    };
+  }
+
+  return {
+    snapshot_time: snapshotTime,
+    today_ymd: todayYmd,
+    total_projects: prjKeys.length,
+    total_capacity_kwp: Math.round(totalCap * 100) / 100,
+    avg_actual_pct: totalCap > 0 ? Math.round((wAct / totalCap) * 100) / 100 : 0,
+    avg_planned_pct: totalCap > 0 ? Math.round((wPlan / totalCap) * 100) / 100 : 0,
+    projects: projects,
+    issues: issuesMap
+  };
+}
+
+/**
+ * บันทึก Snapshot ลงในแท็บซ่อน LINE_Daily_Snapshot (ไม่จำกัดขนาด 9KB เหมือน PropertiesService)
+ */
+function saveDailySnapshotToSheet(snap) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName(LINE_SNAPSHOT_SHEET_NAME);
+  if (!sheet) {
+    sheet = ss.insertSheet(LINE_SNAPSHOT_SHEET_NAME);
+    try { sheet.hideSheet(); } catch (e) {}
+  }
+
+  const rows = [
+    ['Key', 'Name', 'Lot', 'Capacity', 'ActualPct', 'PlannedPct', 'SnapshotTime', 'PayloadJSON'],
+    [
+      '__META__',
+      'PORTFOLIO_META',
+      '',
+      snap.total_capacity_kwp,
+      snap.avg_actual_pct,
+      snap.avg_planned_pct,
+      snap.snapshot_time,
+      JSON.stringify({ total_projects: snap.total_projects, issues: snap.issues || {} })
+    ]
+  ];
+
+  const keys = Object.keys(snap.projects).sort();
+  for (let i = 0; i < keys.length; i++) {
+    const p = snap.projects[keys[i]];
+    rows.push([
+      p.key,
+      p.name,
+      p.lot,
+      p.capacity,
+      p.actual_pct,
+      p.planned_pct,
+      snap.snapshot_time,
+      JSON.stringify(p.milestones)
+    ]);
+  }
+
+  sheet.clearContents();
+  sheet.getRange(1, 1, rows.length, 8).setValues(rows);
+  try {
+    if (!sheet.isSheetHidden()) sheet.hideSheet();
+  } catch (e) {}
+}
+
+/**
+ * โหลด Snapshot จุดอ้างอิงของเมื่อวานจากแท็บ LINE_Daily_Snapshot
+ */
+function loadDailySnapshotFromSheet() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(LINE_SNAPSHOT_SHEET_NAME);
+  if (!sheet) return null;
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return null;
+
+  const vals = sheet.getRange(2, 1, lastRow - 1, 8).getValues();
+  let meta = { snapshot_time: '', avg_actual_pct: 0, avg_planned_pct: 0, total_capacity_kwp: 0, issues: {} };
+  const projects = {};
+
+  for (let i = 0; i < vals.length; i++) {
+    const row = vals[i];
+    const key = String(row[0] || '').trim();
+    if (!key) continue;
+    if (key === '__META__') {
+      let extra = {};
+      try { extra = JSON.parse(String(row[7] || '{}')); } catch (e) {}
+      meta = {
+        total_capacity_kwp: parseFloat(row[3]) || 0,
+        avg_actual_pct: parseFloat(row[4]) || 0,
+        avg_planned_pct: parseFloat(row[5]) || 0,
+        snapshot_time: String(row[6] || ''),
+        issues: extra.issues || {}
+      };
+      continue;
+    }
+    let ms = [];
+    try { ms = JSON.parse(String(row[7] || '[]')); } catch (e) {}
+    projects[key] = {
+      key: key,
+      name: String(row[1] || ''),
+      lot: String(row[2] || ''),
+      capacity: parseFloat(row[3]) || 0,
+      actual_pct: parseFloat(row[4]) || 0,
+      planned_pct: parseFloat(row[5]) || 0,
+      milestones: ms
+    };
+  }
+  return { meta: meta, projects: projects };
+}
+
+/**
+ * เปรียบเทียบข้อมูลวันนี้กับจุดอ้างอิงเมื่อวาน สร้างรายงานข้อความ Text ที่อ่านง่าย คัดลอกต่อได้ทันที
+ */
+function buildDailyLineSummaryPreview(isMidnightRun) {
+  const currSnap = buildCurrentDailySnapshot();
+  const prevSnap = loadDailySnapshotFromSheet();
+
+  // กำหนดวันที่อ้างอิงสำหรับหัวข้อรายงาน (หากรันรอบ 00:00-01:59 น. แสดงเป็นสรุปของวันที่เพิ่งจบไป)
+  const now = new Date();
+  const hourBkk = parseInt(Utilities.formatDate(now, 'Asia/Bangkok', 'H'), 10);
+  const reportDateObj = (isMidnightRun || hourBkk < 2) ? new Date(now.getTime() - 6 * 3600 * 1000) : now;
+  const dateLabel = _formatThaiDateLabel(reportDateObj);
+  const totalMwp = (currSnap.total_capacity_kwp / 1000.0).toFixed(2);
+
+  if (!prevSnap) {
+    // ครั้งแรกที่ยังไม่มี Snapshot จุดอ้างอิง -> สร้าง Baseline ให้ทันที
+    saveDailySnapshotToSheet(currSnap);
+    const initText = [
+      '📋 เริ่มต้นระบบแจ้งเตือนสรุปรายวัน KPGreenergy',
+      '📅 วันที่ ' + dateLabel + ' (บันทึกจุดอ้างอิงเริ่มต้นแล้ว ✅)',
+      '━━━━━━━━━━━━━━━━━━',
+      '⚡ โครงการ Active ทั้งหมด: ' + currSnap.total_projects + ' ไซต์ (' + totalMwp + ' MWp)',
+      '📈 ผลงานจริงรวม: ' + currSnap.avg_actual_pct.toFixed(2) + '% | แผนงาน: ' + currSnap.avg_planned_pct.toFixed(2) + '%',
+      '',
+      '🔔 ตั้งแต่รอบ 00:00 น. คืนนี้ ระบบจะสรุปรายชื่อไซต์และรายการงานที่เปลี่ยนแปลงให้ทุกวันอัตโนมัติครับ',
+      '🌐 Dashboard: ' + DASHBOARD_PUBLIC_URL
+    ].join('\n');
+    return {
+      status: 'success',
+      initialized_baseline: true,
+      changed_sites_count: 0,
+      baseline_time: currSnap.snapshot_time,
+      message_text: initText,
+      curr_snapshot: currSnap
+    };
+  }
+
+  const changedSites = [];
+  const addedSites = [];
+  const removedSites = [];
+
+  const currKeys = Object.keys(currSnap.projects);
+  const prevKeys = Object.keys(prevSnap.projects);
+
+  // 1. ตรวจหาไซต์ที่เพิ่มใหม่ & ไซต์ที่มีการเปลี่ยนแปลง
+  for (let i = 0; i < currKeys.length; i++) {
+    const k = currKeys[i];
+    const cp = currSnap.projects[k];
+    const pp = prevSnap.projects[k];
+
+    if (!pp) {
+      addedSites.push(cp);
+      continue;
+    }
+
+    const details = [];
+    if (cp.lot !== pp.lot) {
+      details.push('• เปลี่ยน Lot: ' + pp.lot + ' → ' + cp.lot);
+    }
+    if (Math.abs(cp.capacity - pp.capacity) > 0.05) {
+      details.push('• เปลี่ยนกำลังผลิต: ' + pp.capacity + ' → ' + cp.capacity + ' kWp');
+    }
+
+    const cMs = cp.milestones || [];
+    const pMs = pp.milestones || [];
+    for (let mIdx = 0; mIdx < cMs.length; mIdx++) {
+      const cm = cMs[mIdx];
+      const pm = pMs[mIdx] || { w: 0, ps: '', pf: '', as: '', af: '', ap: 0 };
+
+      const pctChanged = Math.abs((cm.ap || 0) - (pm.ap || 0)) > 0.0005;
+      const asChanged = (cm.as || '') !== (pm.as || '');
+      const afChanged = (cm.af || '') !== (pm.af || '');
+      if (pctChanged || asChanged || afChanged) {
+        const oldP = Math.round((pm.ap || 0) * 100);
+        const newP = Math.round((cm.ap || 0) * 100);
+        let note = '';
+        if (cm.af && afChanged) note = ' (เสร็จ ' + _shortThaiDate(cm.af) + ')';
+        else if (cm.as && asChanged) note = ' (เริ่ม ' + _shortThaiDate(cm.as) + ')';
+        if (pctChanged) {
+          details.push('• ' + cm.n + ': ' + oldP + '% → ' + newP + '%' + note);
+        } else {
+          details.push('• ' + cm.n + ' (' + newP + '%): อัปเดตวันที่จริง' + note);
+        }
+      }
+
+      const psChanged = (cm.ps || '') !== (pm.ps || '');
+      const pfChanged = (cm.pf || '') !== (pm.pf || '');
+      const wChanged = Math.abs((cm.w || 0) - (pm.w || 0)) > 0.0005;
+      if (psChanged || pfChanged || wChanged) {
+        const planParts = [];
+        if (psChanged) planParts.push('เริ่ม ' + _shortThaiDate(pm.ps) + '→' + _shortThaiDate(cm.ps));
+        if (pfChanged) planParts.push('เสร็จ ' + _shortThaiDate(pm.pf) + '→' + _shortThaiDate(cm.pf));
+        if (wChanged) planParts.push('Weight ' + ((pm.w || 0) * 100).toFixed(1) + '%→' + ((cm.w || 0) * 100).toFixed(1) + '%');
+        details.push('• [แผน MASTER] ' + cm.n + ': ' + planParts.join(', '));
+      }
+    }
+
+    if (details.length > 0) {
+      const deltaPct = Math.round((cp.actual_pct - pp.actual_pct) * 100) / 100;
+      changedSites.push({
+        name: cp.name,
+        lot: cp.lot,
+        old_pct: pp.actual_pct,
+        new_pct: cp.actual_pct,
+        delta_pct: deltaPct,
+        details: details
+      });
+    }
+  }
+
+  // 2. ตรวจหาไซต์ที่ถูกลบหรือย้ายไป CC
+  for (let i = 0; i < prevKeys.length; i++) {
+    const k = prevKeys[i];
+    if (!currSnap.projects[k]) {
+      removedSites.push(prevSnap.projects[k]);
+    }
+  }
+
+  // เรียงลำดับตาม Lot แล้วตามชื่อโครงการ
+  changedSites.sort((a, b) => (a.lot || '').localeCompare(b.lot || '') || (a.name || '').localeCompare(b.name || ''));
+
+  // 3. ตรวจหา Weekly Issues ที่เพิ่มใหม่หรืออัปเดตสถานะ
+  const issueUpdates = [];
+  const prevIssues = (prevSnap.meta && prevSnap.meta.issues) ? prevSnap.meta.issues : {};
+  const currIssues = currSnap.issues || {};
+  const currIssIds = Object.keys(currIssues);
+  for (let i = 0; i < currIssIds.length; i++) {
+    const iid = currIssIds[i];
+    const ci = currIssues[iid];
+    const pi = prevIssues[iid];
+    if (!pi) {
+      issueUpdates.push('• [ปัญหาใหม่ ' + iid + '] ' + (ci.site_name || '-') + ': ' + (ci.description || '').slice(0, 80));
+    } else if (ci.status !== pi.status || ci.action_plan !== pi.action_plan) {
+      issueUpdates.push('• [อัปเดต ' + iid + '] ' + (ci.site_name || '-') + ': สถานะ ' + pi.status + ' → ' + ci.status);
+    }
+  }
+
+  const totalChangedCount = changedSites.length + addedSites.length + removedSites.length;
+  const portDelta = Math.round((currSnap.avg_actual_pct - (prevSnap.meta.avg_actual_pct || currSnap.avg_actual_pct)) * 100) / 100;
+  const portDeltaStr = portDelta === 0 ? '' : (' (' + (portDelta > 0 ? '+' : '') + portDelta.toFixed(2) + '%)');
+
+  // 4. สร้างข้อความแบบ Text ที่อ่านง่าย คัดลอกต่อได้ทันที
+  let lines = [];
+  if (totalChangedCount === 0 && issueUpdates.length === 0) {
+    lines = [
+      '📋 สรุปความคืบหน้าโครงการ KPGreenergy',
+      '📅 ประจำวันที่ ' + dateLabel + ' (รอบ 00:00 น.)',
+      '━━━━━━━━━━━━━━━━━━',
+      '✅ วันนี้ไม่มีการเปลี่ยนแปลงข้อมูลไซต์งาน',
+      '(ระบบซิงก์ทำงานปกติ)',
+      '',
+      '⚡ ภาพรวมทั้งหมด: ' + currSnap.total_projects + ' โครงการ (' + totalMwp + ' MWp)',
+      '📈 ผลงานจริงรวม: ' + currSnap.avg_actual_pct.toFixed(2) + '% | แผนงาน: ' + currSnap.avg_planned_pct.toFixed(2) + '%',
+      '🌐 Dashboard: ' + DASHBOARD_PUBLIC_URL
+    ];
+  } else {
+    lines = [
+      '📊 สรุปการเปลี่ยนแปลงโครงการประจำวัน',
+      '📅 ประจำวันที่ ' + dateLabel + ' (รอบ 00:00 น.)',
+      '━━━━━━━━━━━━━━━━━━',
+      '⚡ ภาพรวม: ' + currSnap.total_projects + ' ไซต์ (' + totalMwp + ' MWp)',
+      '📈 ผลงานจริงรวม: ' + currSnap.avg_actual_pct.toFixed(2) + '%' + portDeltaStr + ' | แผน: ' + currSnap.avg_planned_pct.toFixed(2) + '%',
+      '🔄 ไซต์ที่มีการเปลี่ยนแปลงวันนี้: ' + changedSites.length + ' ไซต์' + (addedSites.length > 0 ? (' | เพิ่มใหม่ ' + addedSites.length) : '') + (removedSites.length > 0 ? (' | ยกเลิก/ลบ ' + removedSites.length) : ''),
+      '━━━━━━━━━━━━━━━━━━'
+    ];
+
+    if (addedSites.length > 0) {
+      lines.push('🆕 ไซต์งานเพิ่มใหม่:');
+      for (let i = 0; i < addedSites.length; i++) {
+        lines.push('  + [' + addedSites[i].lot + '] ' + addedSites[i].name + ' (' + addedSites[i].capacity + ' kWp)');
+      }
+      lines.push('');
+    }
+
+    if (changedSites.length > 0) {
+      for (let i = 0; i < changedSites.length; i++) {
+        const s = changedSites[i];
+        const dStr = s.delta_pct === 0 ? '' : (' (' + (s.delta_pct > 0 ? '+' : '') + s.delta_pct.toFixed(2) + '%)');
+        lines.push((i + 1) + '. [' + s.lot + '] ' + s.name);
+        lines.push('   ผลงานรวม: ' + s.old_pct.toFixed(2) + '% → ' + s.new_pct.toFixed(2) + '%' + dStr);
+        const maxDetails = 8;
+        for (let j = 0; j < Math.min(s.details.length, maxDetails); j++) {
+          lines.push('   ' + s.details[j]);
+        }
+        if (s.details.length > maxDetails) {
+          lines.push('   • ...และอีก ' + (s.details.length - maxDetails) + ' รายการ');
+        }
+        lines.push('');
+      }
+    }
+
+    if (removedSites.length > 0) {
+      lines.push('🗑️ ไซต์ที่ถูกยกเลิก (CC) / ลบออก:');
+      for (let i = 0; i < removedSites.length; i++) {
+        lines.push('  - [' + removedSites[i].lot + '] ' + removedSites[i].name);
+      }
+      lines.push('');
+    }
+
+    if (issueUpdates.length > 0) {
+      lines.push('⚠️ อัปเดตปัญหาหน้างาน (Weekly Issues):');
+      for (let i = 0; i < Math.min(issueUpdates.length, 6); i++) {
+        lines.push('  ' + issueUpdates[i]);
+      }
+      lines.push('');
+    }
+
+    lines.push('━━━━━━━━━━━━━━━━━━');
+    lines.push('🌐 ดูกราฟ S-Curve & รายละเอียดล่าสุด:');
+    lines.push(DASHBOARD_PUBLIC_URL);
+  }
+
+  return {
+    status: 'success',
+    initialized_baseline: false,
+    changed_sites_count: changedSites.length,
+    added_sites_count: addedSites.length,
+    removed_sites_count: removedSites.length,
+    issue_updates_count: issueUpdates.length,
+    baseline_time: prevSnap.meta.snapshot_time || '-',
+    message_text: lines.join('\n'),
+    curr_snapshot: currSnap
+  };
+}
+
+/**
+ * แบ่งข้อความอัตโนมัติไม่ให้เกินขีดจำกัด 5,000 ตัวอักษรของ LINE (ส่งสูงสุด 5 บอลลูนใน 1 API Call)
+ */
+function _splitLineTextChunks(fullText, maxLen) {
+  const limit = maxLen || 4500;
+  if (fullText.length <= limit) return [{ type: 'text', text: fullText }];
+  const chunks = [];
+  const rawLines = fullText.split('\n');
+  let buf = '';
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i];
+    if ((buf.length + line.length + 1) > limit && buf.length > 0) {
+      chunks.push({ type: 'text', text: buf.trim() });
+      buf = line;
+      if (chunks.length >= 4) {
+        buf += '\n... (ดูรายละเอียดเพิ่มเติมทั้งหมดได้ที่หน้าเว็บ Dashboard)';
+        break;
+      }
+    } else {
+      buf += (buf ? '\n' : '') + line;
+    }
+  }
+  if (buf.trim()) chunks.push({ type: 'text', text: buf.trim() });
+  return chunks.slice(0, 5);
+}
+
+/**
+ * ส่งข้อความผ่าน LINE Messaging API (Push ไปยัง Group ID/User ID หรือ Broadcast ให้เพื่อนทุกคนของ LINE OA)
+ */
+function pushLineTextMessage(textContent) {
+  const props = _getLineProps();
+  const token = String(props.getProperty('LINE_CHANNEL_ACCESS_TOKEN') || '').trim();
+  const targetRaw = String(props.getProperty('LINE_TARGET_ID') || '').trim();
+
+  if (!token) {
+    return { status: 'error', message: 'ยังไม่ได้ตั้งค่า LINE Channel Access Token กรุณาใส่ Token ก่อนครับ' };
+  }
+
+  const messages = _splitLineTextChunks(textContent, 4500);
+  const headers = {
+    'Authorization': 'Bearer ' + token,
+    'Content-Type': 'application/json'
+  };
+
+  // โหมด Broadcast (หากเว้นช่อง Group/User ID ว่างไว้ หรือพิมพ์ BROADCAST)
+  if (!targetRaw || targetRaw.toUpperCase() === 'BROADCAST') {
+    const res = UrlFetchApp.fetch('https://api.line.me/v2/bot/message/broadcast', {
+      method: 'post',
+      headers: headers,
+      payload: JSON.stringify({ messages: messages }),
+      muteHttpExceptions: true
+    });
+    const code = res.getResponseCode();
+    if (code >= 200 && code < 300) {
+      return { status: 'success', mode: 'broadcast', http_code: code, message: 'ส่งสรุปเข้า LINE Official Account (Broadcast) สำเร็จแล้ว!' };
+    }
+    return { status: 'error', mode: 'broadcast', http_code: code, message: 'LINE API Error (' + code + '): ' + res.getContentText() };
+  }
+
+  // โหมด Push ไปยัง Group ID / User ID (รองรับหลายปลายทางคั่นด้วยเครื่องหมายจุลภาค ,)
+  const targets = targetRaw.split(',').map(s => s.trim()).filter(Boolean);
+  const errors = [];
+  for (let i = 0; i < targets.length; i++) {
+    const res = UrlFetchApp.fetch('https://api.line.me/v2/bot/message/push', {
+      method: 'post',
+      headers: headers,
+      payload: JSON.stringify({ to: targets[i], messages: messages }),
+      muteHttpExceptions: true
+    });
+    const code = res.getResponseCode();
+    if (code < 200 || code >= 300) {
+      errors.push(targets[i] + ': HTTP ' + code + ' ' + res.getContentText());
+    }
+  }
+
+  if (errors.length === 0) {
+    return { status: 'success', mode: 'push', targets: targets.length, message: 'ส่งสรุปเข้ากลุ่ม/ผู้ใช้ LINE (' + targets.length + ' ปลายทาง) สำเร็จแล้ว!' };
+  }
+  return { status: 'error', mode: 'push', message: 'LINE API Error: ' + errors.join(' | ') };
+}
+
+/**
+ * ประมวลผลและส่งสรุปประจำวันเข้า LINE (isTest=true จะไม่รีเซ็ต Baseline ของวันนั้น)
+ */
+function executeDailyLineSummary(isTest) {
+  const preview = buildDailyLineSummaryPreview(!isTest);
+  let msg = preview.message_text;
+  if (isTest) {
+    msg = '🧪 [ทดสอบส่งสรุป LINE]\n' + msg;
+  }
+
+  const sendRes = pushLineTextMessage(msg);
+  const nowStr = Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss');
+  const props = _getLineProps();
+
+  if (sendRes.status === 'success') {
+    props.setProperty('LINE_LAST_SENT_AT', nowStr + (isTest ? ' (ทดสอบ)' : ' (00:00 อัตโนมัติ)'));
+    props.setProperty('LINE_LAST_STATUS', 'OK (' + preview.changed_sites_count + ' ไซต์เปลี่ยนแปลง)');
+    // อัปเดตจุดอ้างอิงใหม่เฉพาะตอนรันรอบจริง 00:00 น. (ไม่ล้าง Baseline ตอนกดทดสอบ)
+    if (!isTest && preview.curr_snapshot) {
+      saveDailySnapshotToSheet(preview.curr_snapshot);
+    }
+  } else {
+    props.setProperty('LINE_LAST_STATUS', 'ERROR: ' + sendRes.message);
+  }
+
+  return {
+    status: sendRes.status,
+    message: sendRes.message,
+    is_test: Boolean(isTest),
+    changed_sites_count: preview.changed_sites_count,
+    sent_at: nowStr,
+    preview_text: msg
+  };
+}
+
+/**
+ * ฟังก์ชันหลักที่ทริกเกอร์เวลา 00:00 น. เรียกทำงานอัตโนมัติทุกคืน
+ */
+function sendDailyLineSummary() {
+  const res = executeDailyLineSummary(false);
+  Logger.log('🔔 [DailyLineSummary 00:00] ' + JSON.stringify(res));
+  return res;
+}
+
+/**
+ * ทดสอบส่งเข้า LINE ทันทีจากเมนู Google Sheet (ไม่ล้าง Baseline ประจำวัน)
+ */
+function testSendDailyLineSummaryNow() {
+  const res = executeDailyLineSummary(true);
+  Logger.log('🧪 [TestDailyLineSummary] ' + JSON.stringify(res));
+  try {
+    SpreadsheetApp.getActiveSpreadsheet().toast(
+      res.status === 'success' ? res.message : ('❌ ' + res.message),
+      res.status === 'success' ? '✅ ส่งทดสอบเข้า LINE สำเร็จ' : '⚠️ ส่งไม่สำเร็จ',
+      6
+    );
+  } catch (e) {}
+  return res;
+}
+
+/**
+ * รับ Webhook จาก LINE Messaging API เพื่อช่วยดึง Group ID / User ID อัตโนมัติ
+ */
+function handleLineWebhookEvents(events) {
+  const props = _getLineProps();
+  const token = String(props.getProperty('LINE_CHANNEL_ACCESS_TOKEN') || '').trim();
+  const currentTarget = String(props.getProperty('LINE_TARGET_ID') || '').trim();
+
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    const src = ev.source || {};
+    const groupId = src.groupId || src.roomId || '';
+    const userId = src.userId || '';
+    const textMsg = (ev.message && ev.message.type === 'text') ? String(ev.message.text || '').trim().toLowerCase() : '';
+    const isAskId = (textMsg === '/id' || textMsg === 'id' || textMsg === 'groupid' || textMsg === 'ขอ id' || textMsg === 'ขอid');
+
+    if (ev.type === 'join' && groupId) {
+      if (!currentTarget) {
+        props.setProperty('LINE_TARGET_ID', groupId);
+      }
+      if (token && ev.replyToken) {
+        _replyLineMessage(token, ev.replyToken,
+          '✅ บอท KPGreenergy Planner เข้าร่วมกลุ่มเรียบร้อยแล้ว!\n\n' +
+          '🆔 Group ID ของกลุ่มนี้คือ:\n' + groupId + '\n\n' +
+          (!currentTarget
+            ? '📌 ระบบบันทึก Group ID นี้เป็นปลายทางส่งสรุปรายวัน 00:00 น. ให้อัตโนมัติแล้วครับ!'
+            : '💡 สามารถคัดลอก Group ID นี้ไปตั้งค่าในหน้าเว็บ Dashboard > แท็บเชื่อมต่อ LINE ได้ครับ')
+        );
+      }
+    } else if (isAskId && token && ev.replyToken) {
+      const detectedId = groupId || userId;
+      const idLabel = groupId ? 'Group ID' : 'User ID';
+      _replyLineMessage(token, ev.replyToken,
+        '🆔 ' + idLabel + ' ของแชทนี้คือ:\n' + detectedId + '\n\n' +
+        'นำไปวางในช่อง Target ID หน้าเว็บ Dashboard (แท็บ เชื่อมต่อ LINE) เพื่อรับสรุปประจำวันทุก 00:00 น. ได้เลยครับ'
+      );
+    }
+  }
+  return createJsonResponse({ status: 'ok' });
+}
+
+function _replyLineMessage(token, replyToken, text) {
+  try {
+    UrlFetchApp.fetch('https://api.line.me/v2/bot/message/reply', {
+      method: 'post',
+      headers: {
+        'Authorization': 'Bearer ' + token,
+        'Content-Type': 'application/json'
+      },
+      payload: JSON.stringify({
+        replyToken: replyToken,
+        messages: [{ type: 'text', text: text }]
+      }),
+      muteHttpExceptions: true
+    });
+  } catch (e) {
+    Logger.log('LINE reply error: ' + e);
+  }
+}
+
+function handleLineDailyConfig(data) {
+  const props = _getLineProps();
+  if (data.line_channel_access_token !== undefined && String(data.line_channel_access_token).trim() !== '') {
+    props.setProperty('LINE_CHANNEL_ACCESS_TOKEN', String(data.line_channel_access_token).trim());
+  }
+  if (data.line_target_id !== undefined) {
+    props.setProperty('LINE_TARGET_ID', String(data.line_target_id).trim());
+  }
+  return createJsonResponse(Object.assign({ status: 'success', message: 'บันทึกการตั้งค่า LINE Official Account เรียบร้อยแล้ว ✅' }, getLineDailyStatusObj()));
+}
+
+function getLineDailyStatusObj() {
+  const props = _getLineProps();
+  const token = String(props.getProperty('LINE_CHANNEL_ACCESS_TOKEN') || '').trim();
+  const target = String(props.getProperty('LINE_TARGET_ID') || '').trim();
+  const lastSent = String(props.getProperty('LINE_LAST_SENT_AT') || 'ยังไม่เคยส่ง');
+  const lastStatus = String(props.getProperty('LINE_LAST_STATUS') || '-');
+
+  let hasTrigger = false;
+  try {
+    const triggers = ScriptApp.getProjectTriggers();
+    for (let i = 0; i < triggers.length; i++) {
+      if (triggers[i].getHandlerFunction() === 'sendDailyLineSummary') {
+        hasTrigger = true;
+        break;
+      }
+    }
+  } catch (e) {}
+
+  const snap = loadDailySnapshotFromSheet();
+  const baselineTime = (snap && snap.meta && snap.meta.snapshot_time) ? snap.meta.snapshot_time : 'ยังไม่ได้สร้างจุดอ้างอิง';
+
+  return {
+    status: 'success',
+    token_configured: token.length > 10,
+    token_masked: token.length > 10 ? (token.slice(0, 6) + '••••••' + token.slice(-4)) : '',
+    target_id: target,
+    send_mode: (!target || target.toUpperCase() === 'BROADCAST') ? 'BROADCAST (ส่งถึงเพื่อน OA ทุกคน)' : 'PUSH (ส่งเข้า Group/User ID)',
+    trigger_enabled: hasTrigger,
+    schedule_text: 'ทุกวันเวลา 00:00 น. (Asia/Bangkok)',
+    last_sent_at: lastSent,
+    last_status: lastStatus,
+    baseline_time: baselineTime
+  };
+}
+
+/**
+ * เปิดตั้งเวลาส่งสรุปเข้า LINE อัตโนมัติทุกวันเวลา 00:00 น. (Asia/Bangkok)
+ */
+function setupDailyLineSummaryTrigger(silent) {
+  const triggers = ScriptApp.getProjectTriggers();
+  for (let i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === 'sendDailyLineSummary') {
+      ScriptApp.deleteTrigger(triggers[i]);
+    }
+  }
+
+  ScriptApp.newTrigger('sendDailyLineSummary')
+    .timeBased()
+    .everyDays(1)
+    .atHour(0)
+    .nearMinute(0)
+    .inTimezone('Asia/Bangkok')
+    .create();
+
+  // สร้างจุดอ้างอิงเริ่มต้นทันทีหากยังไม่มี
+  if (!loadDailySnapshotFromSheet()) {
+    saveDailySnapshotToSheet(buildCurrentDailySnapshot());
+  }
+
+  Logger.log('🔔 เปิดตั้งเวลาส่งสรุปรายวันเข้า LINE ทุกวันเวลา 00:00 น. (Asia/Bangkok) เรียบร้อยแล้ว!');
+  if (!silent) {
+    try {
+      SpreadsheetApp.getActiveSpreadsheet().toast(
+        'เปิดแจ้งเตือนสรุปรายวันเข้า LINE ทุกวัน 00:00 น. เรียบร้อยแล้ว!',
+        '🔔 เปิดแจ้งเตือน LINE สำเร็จ',
+        6
+      );
+    } catch (e) {}
+  }
+}
+
+/**
+ * ปิดตั้งเวลาส่งสรุปเข้า LINE อัตโนมัติ
+ */
+function stopDailyLineSummaryTrigger(silent) {
+  const triggers = ScriptApp.getProjectTriggers();
+  let removed = 0;
+  for (let i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === 'sendDailyLineSummary') {
+      ScriptApp.deleteTrigger(triggers[i]);
+      removed++;
+    }
+  }
+  Logger.log('🛑 ปิดทริกเกอร์ส่งสรุป LINE จำนวน ' + removed + ' รายการเรียบร้อยแล้ว');
+  if (!silent) {
+    try {
+      SpreadsheetApp.getActiveSpreadsheet().toast('ปิดการส่งสรุปเข้า LINE อัตโนมัติแล้ว', '🛑 ปิดแจ้งเตือน LINE', 5);
+    } catch (e) {}
+  }
+}
+
+/**
+ * หน้าต่างตั้งค่า LINE Token / Group ID ผ่านเมนูบน Google Sheet โดยตรง
+ */
+function configureLineCredentialsDialog() {
+  const ui = SpreadsheetApp.getUi();
+  const props = _getLineProps();
+  const curTarget = props.getProperty('LINE_TARGET_ID') || '';
+
+  const tokenResp = ui.prompt(
+    '⚙️ ตั้งค่า LINE Official Account (ขั้นที่ 1/2)',
+    'วาง Channel Access Token (Long-lived) จาก LINE Developers Console:\n(เว้นว่างหากต้องการใช้ Token เดิม)',
+    ui.ButtonSet.OK_CANCEL
+  );
+  if (tokenResp.getSelectedButton() !== ui.Button.OK) return;
+  const newToken = tokenResp.getResponseText().trim();
+  if (newToken) {
+    props.setProperty('LINE_CHANNEL_ACCESS_TOKEN', newToken);
+  }
+
+  const targetResp = ui.prompt(
+    '⚙️ ตั้งค่าปลายทาง LINE (ขั้นที่ 2/2)',
+    'ใส่ Group ID (ขึ้นต้นด้วย C...) หรือ User ID (ขึ้นต้นด้วย U...)\nหรือเว้นว่างไว้เพื่อส่งแบบ Broadcast ถึงเพื่อน OA ทุกคน\n\nค่าปัจจุบัน: ' + (curTarget || '(Broadcast)'),
+    ui.ButtonSet.OK_CANCEL
+  );
+  if (targetResp.getSelectedButton() !== ui.Button.OK) return;
+  props.setProperty('LINE_TARGET_ID', targetResp.getResponseText().trim());
+
+  ui.alert('✅ บันทึกการตั้งค่า LINE เรียบร้อยแล้ว!\nกดเมนู "🔔 เปิดส่งสรุปเข้า LINE ทุกวัน 00:00 น." หรือ "📨 ทดสอบส่งสรุปเข้า LINE ทันที" ได้เลยครับ');
+}
+
+/**
  * สร้างเมนูทางลัดบนแถบเมนูของ Google Sheet อัตโนมัติเมื่อเปิดไฟล์
  */
 function onOpen() {
@@ -1129,6 +2022,11 @@ function onOpen() {
     SpreadsheetApp.getUi()
       .createMenu('⚡ KPGreenergy Sync')
       .addItem('⚡ เปิดซิงก์เรียลไทม์ (MASTER & Progress)', 'setupRealtimeSyncTrigger')
+      .addSeparator()
+      .addItem('⚙️ ตั้งค่า LINE Official Account (Token / Group ID)', 'configureLineCredentialsDialog')
+      .addItem('🔔 เปิดส่งสรุปเข้า LINE ทุกวัน 00:00 น.', 'setupDailyLineSummaryTrigger')
+      .addItem('📨 ทดสอบส่งสรุปเข้า LINE ทันที', 'testSendDailyLineSummaryNow')
+      .addItem('🛑 ปิดส่งสรุปเข้า LINE อัตโนมัติ', 'stopDailyLineSummaryTrigger')
       .addSeparator()
       .addItem('🛑 ลบทริกเกอร์กัน Render หลับที่ค้างอยู่', 'removeOldKeepAliveTriggers')
       .addToUi();

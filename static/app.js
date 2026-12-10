@@ -50,10 +50,14 @@ document.addEventListener('DOMContentLoaded', async () => {
   lucide.createIcons();
   await loadInitialData();
   
-  // Set current URL in LIFF integration box
+  // Set current URL in LIFF & LINE Webhook integration boxes
   const liffUrlEl = document.getElementById('liff-url-text');
   if (liffUrlEl) {
     liffUrlEl.innerText = window.location.origin + '/liff';
+  }
+  const lineWhEl = document.getElementById('line-webhook-url-text');
+  if (lineWhEl) {
+    lineWhEl.innerText = window.location.origin + '/api/line-webhook';
   }
 });
 
@@ -296,6 +300,8 @@ function switchTab(tabId) {
       renderIssuesTab();
     } else if (tabId === 'photos') {
       renderPhotosTab();
+    } else if (tabId === 'integration') {
+      if (typeof loadLineDailyStatus === 'function') loadLineDailyStatus();
     }
   }, 50);
 }
@@ -4697,5 +4703,202 @@ window.updateAddPrjMilestoneDates = updateAddPrjMilestoneDates;
 window.resetMilestoneWeightsFromCalProgress = resetMilestoneWeightsFromCalProgress;
 window.calculateAddPrjWeightTotal = calculateAddPrjWeightTotal;
 window.submitAddProject = submitAddProject;
+
+// =========================================================================
+// 🔔 LINE OFFICIAL ACCOUNT DAILY 00:00 SUMMARY MANAGEMENT
+// =========================================================================
+function _getOrPromptEditorPwd(actionLabel) {
+  let pwd = sessionStorage.getItem('kpg_auth_pwd') || '';
+  if (!pwd) {
+    pwd = prompt(`กรุณาใส่รหัสผ่านผู้แก้ไข (Editor Password) เพื่อ${actionLabel}:`, '') || '';
+  }
+  return pwd.trim();
+}
+
+function _applyLineDailyStatusUI(data) {
+  const pill = document.getElementById('line-daily-trigger-pill');
+  const tokEl = document.getElementById('line-daily-token-status');
+  const modeEl = document.getElementById('line-daily-mode-status');
+  const baseEl = document.getElementById('line-daily-baseline-status');
+  const lastEl = document.getElementById('line-daily-lastsent-status');
+  const targetInput = document.getElementById('line-daily-target-input');
+
+  if (!data) return;
+  if (data.status === 'needs_script_update') {
+    if (pill) {
+      pill.className = 'px-2.5 py-0.5 text-[11px] font-bold rounded-full bg-amber-100 text-amber-800';
+      pill.innerText = 'รออัปเดต Apps Script (Ver 1.13)';
+    }
+    if (tokEl) tokEl.innerText = 'กรุณาอัปเดตโค้ดในชีต';
+    return;
+  }
+
+  if (pill) {
+    if (data.trigger_enabled) {
+      pill.className = 'px-2.5 py-0.5 text-[11px] font-bold rounded-full bg-emerald-100 text-emerald-800';
+      pill.innerText = '🟢 เปิดส่งอัตโนมัติทุกวัน 00:00 น.';
+    } else {
+      pill.className = 'px-2.5 py-0.5 text-[11px] font-bold rounded-full bg-slate-200 text-slate-700';
+      pill.innerText = '⚪ ยังไม่เปิดตั้งเวลา 00:00 น.';
+    }
+  }
+  if (tokEl) {
+    tokEl.innerText = data.token_configured ? `✅ ตั้งค่าแล้ว (${data.token_masked || 'OK'})` : '❌ ยังไม่ได้ใส่ Token';
+  }
+  if (modeEl) modeEl.innerText = data.send_mode || '-';
+  if (baseEl) baseEl.innerText = data.baseline_time || '-';
+  if (lastEl) lastEl.innerText = data.last_sent_at || 'ยังไม่เคยส่ง';
+  if (targetInput && data.target_id !== undefined) {
+    targetInput.value = data.target_id || '';
+  }
+}
+
+async function loadLineDailyStatus() {
+  try {
+    const res = await fetch('/api/line-daily/status?t=' + Date.now(), { cache: 'no-store' });
+    const data = await res.json();
+    if (res.ok) {
+      _applyLineDailyStatusUI(data);
+    }
+  } catch (err) {
+    console.warn('[LINE Daily Status]', err);
+  }
+}
+
+async function saveLineDailyConfig() {
+  const tokenEl = document.getElementById('line-daily-token-input');
+  const targetEl = document.getElementById('line-daily-target-input');
+  const tokenVal = tokenEl ? tokenEl.value.trim() : '';
+  const targetVal = targetEl ? targetEl.value.trim() : '';
+
+  const pwd = _getOrPromptEditorPwd('บันทึกการตั้งค่า LINE OA');
+  if (!pwd) return;
+
+  const btn = document.getElementById('btn-save-line-daily');
+  const orig = btn ? btn.innerHTML : '';
+  if (btn) { btn.disabled = true; btn.innerHTML = '⏳ กำลังบันทึก...'; }
+
+  try {
+    const res = await fetch('/api/line-daily/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        password: pwd,
+        line_channel_access_token: tokenVal,
+        line_target_id: targetVal
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'บันทึกการตั้งค่าไม่สำเร็จ');
+    sessionStorage.setItem('kpg_auth_pwd', pwd);
+    if (tokenEl) tokenEl.value = '';
+    _applyLineDailyStatusUI(data);
+    showToast(data.message || 'บันทึกการตั้งค่า LINE Official Account สำเร็จแล้ว!', 'success');
+  } catch (err) {
+    showToast(err.message || 'เกิดข้อผิดพลาดในการบันทึก', 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerHTML = orig; lucide.createIcons(); }
+  }
+}
+
+async function toggleLineDailyTrigger(enable) {
+  const pwd = _getOrPromptEditorPwd(enable ? 'เปิดตั้งเวลาส่งสรุปเข้า LINE 00:00 น.' : 'ปิดการส่งสรุปเข้า LINE อัตโนมัติ');
+  if (!pwd) return;
+
+  try {
+    const res = await fetch('/api/line-daily/trigger', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: pwd, enable: enable })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'ไม่สามารถเปลี่ยนสถานะการตั้งเวลาได้');
+    sessionStorage.setItem('kpg_auth_pwd', pwd);
+    _applyLineDailyStatusUI(data);
+    showToast(enable ? '🔔 เปิดตั้งเวลาส่งสรุปเข้า LINE ทุกวัน 00:00 น. เรียบร้อยแล้ว!' : '🛑 ปิดการส่งสรุปอัตโนมัติเรียบร้อยแล้ว', 'success');
+  } catch (err) {
+    showToast(err.message || 'เกิดข้อผิดพลาด', 'error');
+  }
+}
+
+async function previewDailyLineSummary() {
+  const box = document.getElementById('line-daily-preview-box');
+  const btn = document.getElementById('btn-preview-line-daily');
+  const orig = btn ? btn.innerHTML : '';
+  if (btn) { btn.disabled = true; btn.innerHTML = '⏳ กำลังเทียบข้อมูล...'; }
+  if (box) box.innerText = 'กำลังดึงและเปรียบเทียบความเปลี่ยนแปลงจาก Google Sheet (MASTER + Progress + Issues)...';
+
+  try {
+    const res = await fetch('/api/line-daily/preview?t=' + Date.now(), { cache: 'no-store' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'ไม่สามารถดึงตัวอย่างสรุปได้');
+    if (box) box.innerText = data.message_text || '(ไม่มีข้อมูล)';
+    showToast(`โหลดตัวอย่างสรุปแล้ว (พบไซต์เปลี่ยนแปลง ${data.changed_sites_count || 0} ไซต์)`, 'success');
+  } catch (err) {
+    if (box) box.innerText = '⚠️ ' + (err.message || 'ไม่สามารถดึงตัวอย่างได้');
+    showToast(err.message || 'ดึงตัวอย่างไม่สำเร็จ', 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerHTML = orig; lucide.createIcons(); }
+  }
+}
+
+async function sendTestDailyLineSummary() {
+  const pwd = _getOrPromptEditorPwd('ทดสอบส่งข้อความสรุปเข้า LINE ทันที');
+  if (!pwd) return;
+
+  const btn = document.getElementById('btn-test-line-daily');
+  const box = document.getElementById('line-daily-preview-box');
+  const orig = btn ? btn.innerHTML : '';
+  if (btn) { btn.disabled = true; btn.innerHTML = '⏳ กำลังส่งเข้า LINE...'; }
+
+  try {
+    const res = await fetch('/api/line-daily/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: pwd, is_test: true })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'ส่งข้อความเข้า LINE ไม่สำเร็จ');
+    sessionStorage.setItem('kpg_auth_pwd', pwd);
+    if (box && data.preview_text) box.innerText = data.preview_text;
+    showToast(data.message || 'ส่งทดสอบเข้า LINE สำเร็จแล้ว!', 'success');
+    loadLineDailyStatus();
+  } catch (err) {
+    showToast(err.message || 'ส่งเข้า LINE ไม่สำเร็จ', 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerHTML = orig; lucide.createIcons(); }
+  }
+}
+
+async function copyLineWebhookUrl() {
+  const el = document.getElementById('line-webhook-url-text');
+  if (!el) return;
+  try {
+    await navigator.clipboard.writeText(el.innerText.trim());
+    showToast('คัดลอก LINE Webhook URL เรียบร้อยแล้ว!', 'success');
+  } catch (e) {
+    showToast('คัดลอกไม่สำเร็จ', 'error');
+  }
+}
+
+async function copyLinePreviewText() {
+  const box = document.getElementById('line-daily-preview-box');
+  if (!box) return;
+  try {
+    await navigator.clipboard.writeText(box.innerText);
+    showToast('คัดลอกข้อความสรุปรายวันไปที่คลิปบอร์ดแล้ว!', 'success');
+  } catch (e) {
+    showToast('คัดลอกไม่สำเร็จ', 'error');
+  }
+}
+
+window.loadLineDailyStatus = loadLineDailyStatus;
+window.saveLineDailyConfig = saveLineDailyConfig;
+window.toggleLineDailyTrigger = toggleLineDailyTrigger;
+window.previewDailyLineSummary = previewDailyLineSummary;
+window.sendTestDailyLineSummary = sendTestDailyLineSummary;
+window.copyLineWebhookUrl = copyLineWebhookUrl;
+window.copyLinePreviewText = copyLinePreviewText;
+
 
 
