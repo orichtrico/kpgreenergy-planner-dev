@@ -330,6 +330,11 @@ function doPost(e) {
       return handleLineWebhookEvents(data.events);
     }
 
+    // ระบบแจ้งเตือน IP ผู้เข้าใช้งานเว็บเข้า Email ส่วนตัว (รู้คนเดียว 100%)
+    if (data && data.action === 'visitor_alert') {
+      return handlePrivateVisitorAlert(data);
+    }
+
     if (data && data.action === 'line_daily_config') {
       return handleLineDailyConfig(data);
     }
@@ -2031,4 +2036,473 @@ function onOpen() {
       .addItem('🛑 ลบทริกเกอร์กัน Render หลับที่ค้างอยู่', 'removeOldKeepAliveTriggers')
       .addToUi();
   } catch (e) {}
+}
+
+// =========================================================================
+// 🔒 PRIVATE OWNER-ONLY IP VISITOR ALERT VIA EMAIL (ไม่โชว์บนเว็บ / ไม่สร้างแท็บในชีต)
+// =========================================================================
+// 💡 วิธีเปิดใช้งาน (ทำครั้งเดียวในหน้า Apps Script Editor - ไม่มีใครในชีตหรือหน้าเว็บเห็น):
+//   1. หากต้องการส่งเข้าอีเมลอื่นที่ไม่ใช่ Gmail เจ้าของสคริปต์ สามารถใส่ในตัวแปรด้านล่าง
+//      (ถ้าปล่อยว่าง '' ระบบจะส่งเข้า Gmail ของคุณที่เป็นเจ้าของสคริปต์นี้อัตโนมัติ!)
+//   2. เลือกฟังก์ชัน "enablePrivateVisitorEmailAlert" ด้านบนแล้วกด Run (เรียกใช้) 1 ครั้ง
+//      → ระบบจะขอสิทธิ์ส่ง Email (MailApp) 1 ครั้ง เปิดรับแจ้งเตือน IP ทันที + ตั้งสรุปรายวัน 00:05 น. + ส่งเมลทดสอบให้ทันที!
+//   3. หากไม่อยากให้เครื่องของตัวคุณเองเด้งเตือน สามารถคัดลอกรหัส Device ID (เช่น DEV-XXXXXX) หรือ IP
+//      จากท้ายอีเมล ไปใส่ในช่อง PRIVATE_IGNORE_DEVICES หรือ PRIVATE_IGNORE_IPS ด้านล่าง (หรือใน Script Properties)
+// =========================================================================
+const PRIVATE_ALERT_EMAIL_OVERRIDE = ''; // ปล่อยว่าง = ส่งเข้า Gmail เจ้าของสคริปต์อัตโนมัติ หรือใส่ 'yourname@gmail.com'
+const PRIVATE_IGNORE_IPS = '';           // ตัวอย่าง: '49.228.1.2, 1.2.3.4' (IP ที่ไม่ต้องการให้ส่งแจ้งเตือน)
+const PRIVATE_IGNORE_DEVICES = '';       // ตัวอย่าง: 'DEV-A1B2C3' (รหัสเครื่องของตัวคุณเองที่ไม่ต้องให้เตือน)
+const VISITOR_RESERVED_DIGEST_QUOTA = 5; // กันโควต้าเมลไว้อย่างน้อย 5 ฉบับ/วัน สำหรับรายงานสรุป IP ประจำวัน
+const VISITOR_LOG_CHUNK_PREFIX = 'KPG_VLOG_C_';
+const VISITOR_LOG_MAX_CHUNKS = 35;
+
+function _getPrivateAlertRecipient() {
+  const props = PropertiesService.getScriptProperties();
+  const fromConst = String(PRIVATE_ALERT_EMAIL_OVERRIDE || '').trim();
+  if (fromConst && fromConst.indexOf('@') !== -1) return fromConst;
+  const fromProp = String(props.getProperty('VISITOR_ALERT_EMAIL') || '').trim();
+  if (fromProp && fromProp.indexOf('@') !== -1) return fromProp;
+  try {
+    const ownerEmail = String(Session.getEffectiveUser().getEmail() || '').trim();
+    if (ownerEmail && ownerEmail.indexOf('@') !== -1) return ownerEmail;
+  } catch (e) {}
+  return '';
+}
+
+function _isVisitorIgnored(ip, deviceId) {
+  const props = PropertiesService.getScriptProperties();
+  const ipsRaw = [PRIVATE_IGNORE_IPS, props.getProperty('VISITOR_IGNORE_IPS') || ''].join(',');
+  const devsRaw = [PRIVATE_IGNORE_DEVICES, props.getProperty('VISITOR_IGNORE_DEVICES') || ''].join(',');
+
+  const ipSet = ipsRaw.split(',').map(s => s.trim()).filter(Boolean);
+  const devSet = devsRaw.split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
+
+  if (ip && ipSet.indexOf(String(ip).trim()) !== -1) return true;
+  if (deviceId && devSet.indexOf(String(deviceId).trim().toUpperCase()) !== -1) return true;
+  return false;
+}
+
+function _escapeHtmlVisitor(str) {
+  return String(str === null || str === undefined ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function _appendPrivateVisitorLog(entry) {
+  const lock = LockService.getScriptLock();
+  const gotLock = lock.tryLock(3000);
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const todayBkk = Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd');
+    const logDate = String(props.getProperty('KPG_VLOG_DATE') || '');
+
+    // หากขึ้นวันใหม่แล้วแต่ยังไม่ถูกรีเซ็ต ให้เก็บบันทึกไว้ก่อน (ทริกเกอร์ 00:05 จะสรุปและล้างให้)
+    if (!logDate) {
+      props.setProperty('KPG_VLOG_DATE', todayBkk);
+    }
+
+    let chunkCount = parseInt(props.getProperty('KPG_VLOG_COUNT') || '0', 10);
+    if (isNaN(chunkCount) || chunkCount < 0) chunkCount = 0;
+
+    let targetIdx = Math.max(0, chunkCount - 1);
+    let arr = [];
+    if (chunkCount > 0) {
+      const raw = props.getProperty(VISITOR_LOG_CHUNK_PREFIX + targetIdx);
+      if (raw) {
+        try { arr = JSON.parse(raw); } catch (e) { arr = []; }
+      }
+    }
+
+    arr.push(entry);
+    let serialized = JSON.stringify(arr);
+    // ScriptProperties limit is 9KB per key -> split safely at 7,500 chars
+    if (serialized.length > 7500) {
+      arr.pop();
+      if (arr.length > 0 && chunkCount > 0) {
+        props.setProperty(VISITOR_LOG_CHUNK_PREFIX + targetIdx, JSON.stringify(arr));
+      }
+      targetIdx = chunkCount;
+      if (targetIdx >= VISITOR_LOG_MAX_CHUNKS) {
+        // Reached daily memory cap (~2,500+ records) - keep counter only
+        const overflow = parseInt(props.getProperty('KPG_VLOG_OVERFLOW') || '0', 10) + 1;
+        props.setProperty('KPG_VLOG_OVERFLOW', String(overflow));
+        return;
+      }
+      props.setProperty(VISITOR_LOG_CHUNK_PREFIX + targetIdx, JSON.stringify([entry]));
+      props.setProperty('KPG_VLOG_COUNT', String(targetIdx + 1));
+    } else {
+      props.setProperty(VISITOR_LOG_CHUNK_PREFIX + targetIdx, serialized);
+      if (chunkCount === 0) {
+        props.setProperty('KPG_VLOG_COUNT', '1');
+      }
+    }
+  } catch (err) {
+    Logger.log('PrivateVisitorLog append error: ' + err);
+  } finally {
+    if (gotLock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
+  }
+}
+
+function _readAndOptionallyClearPrivateVisitorLogs(shouldClear) {
+  const lock = LockService.getScriptLock();
+  const gotLock = lock.tryLock(5000);
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const logDate = String(props.getProperty('KPG_VLOG_DATE') || Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd'));
+    const chunkCount = parseInt(props.getProperty('KPG_VLOG_COUNT') || '0', 10) || 0;
+    const overflow = parseInt(props.getProperty('KPG_VLOG_OVERFLOW') || '0', 10) || 0;
+    const allLogs = [];
+
+    for (let i = 0; i < chunkCount; i++) {
+      const key = VISITOR_LOG_CHUNK_PREFIX + i;
+      const raw = props.getProperty(key);
+      if (raw) {
+        try {
+          const part = JSON.parse(raw);
+          if (Array.isArray(part)) {
+            for (let j = 0; j < part.length; j++) allLogs.push(part[j]);
+          }
+        } catch (e) {}
+      }
+      if (shouldClear) {
+        props.deleteProperty(key);
+      }
+    }
+
+    if (shouldClear) {
+      props.setProperty('KPG_VLOG_COUNT', '0');
+      props.setProperty('KPG_VLOG_OVERFLOW', '0');
+      props.setProperty('KPG_VLOG_DATE', Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd'));
+    }
+
+    return { log_date: logDate, logs: allLogs, overflow: overflow };
+  } finally {
+    if (gotLock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
+  }
+}
+
+/**
+ * รับ Event ผู้เข้าใช้งานเว็บจาก Render server.py (เงียบ 100% รู้เฉพาะเจ้าของ)
+ */
+function handlePrivateVisitorAlert(data) {
+  try {
+    // ตรวจสอบ Secret Key ป้องกันบุคคลภายนอกยิงสแปม
+    if (String(data.secret || '') !== WEBHOOK_SECRET) {
+      return createJsonResponse({ status: 'error', message: 'Unauthorized' });
+    }
+
+    const props = PropertiesService.getScriptProperties();
+    const isEnabled = String(props.getProperty('VISITOR_EMAIL_ENABLED') || '').toLowerCase() === 'true';
+    if (!isEnabled) {
+      return createJsonResponse({ status: 'skipped', reason: 'disabled' });
+    }
+
+    const ip = String(data.ip || 'unknown').trim();
+    const deviceId = String(data.device_id || '-').trim();
+    if (_isVisitorIgnored(ip, deviceId)) {
+      return createJsonResponse({ status: 'skipped', reason: 'ignored_owner' });
+    }
+
+    const eventType = String(data.event_type || 'visit');
+    const ts = String(data.timestamp || Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss'));
+    const entry = {
+      t: ts,
+      ev: eventType,
+      ip: ip,
+      cid: deviceId,
+      dev: String(data.device_label || '-'),
+      isp: String(data.isp || '-'),
+      loc: String(data.location || '-'),
+      net: String(data.network_type || '-'),
+      pg: String(data.page || 'Dashboard หลัก'),
+      act: String(data.action_detail || 'เปิดใช้งานหน้าเว็บ'),
+      scr: String(data.screen || '')
+    };
+
+    // 1. บันทึกลงหน่วยความจำลับของ Apps Script (ไม่สร้างแท็บใน Google Sheet) เพื่อส่งสรุปรายวัน
+    _appendPrivateVisitorLog(entry);
+
+    // 2. ตรวจสอบว่าควรส่งอีเมลแจ้งเตือนทันทีหรือไม่
+    const wantInstant = (data.send_instant === true || data.send_instant === 'true' || eventType === 'edit');
+    if (!wantInstant) {
+      return createJsonResponse({ status: 'logged_only' });
+    }
+
+    // กันยิงอีเมลซ้ำฝั่ง Apps Script (กรณี Render รีสตาร์ต) สำหรับเปิดดูเว็บปกติ (25 นาที)
+    const cache = CacheService.getScriptCache();
+    const cacheKey = 'va_' + eventType + '_' + ip + '_' + deviceId;
+    if (eventType === 'visit' && cache.get(cacheKey)) {
+      return createJsonResponse({ status: 'logged_only', reason: 'cooldown' });
+    }
+
+    const recipient = _getPrivateAlertRecipient();
+    if (!recipient) {
+      return createJsonResponse({ status: 'error', message: 'No recipient email configured' });
+    }
+
+    const remainingQuota = MailApp.getRemainingDailyQuota();
+    if (remainingQuota <= VISITOR_RESERVED_DIGEST_QUOTA) {
+      return createJsonResponse({
+        status: 'logged_only',
+        reason: 'quota_reserved_for_daily_digest',
+        remaining_quota: remainingQuota
+      });
+    }
+
+    const isEdit = (eventType === 'edit');
+    const badgeColor = isEdit ? '#ea580c' : '#059669';
+    const badgeText = isEdit ? '✏️ มีการแก้ไขข้อมูลบนเว็บ' : '🌐 มีผู้เข้าใช้งานหน้าเว็บ';
+    const subject = isEdit
+      ? '[KPG Web] ✏️ แก้ไขข้อมูล • ' + ip + ' • ' + entry.act.slice(0, 50)
+      : '[KPG Web] 🔔 เข้าใช้งานเว็บ • ' + ip + (entry.loc && entry.loc !== '-' ? (' (' + entry.loc.split(',')[0] + ')') : '');
+
+    const plainBody = [
+      badgeText + ' (KPGreenergy Planner)',
+      '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━',
+      '🕒 เวลา: ' + entry.t + ' น.',
+      '🌐 IP Address: ' + entry.ip,
+      '📡 เครือข่าย / ISP: ' + entry.isp + (entry.net && entry.net !== '-' ? (' [' + entry.net + ']') : ''),
+      '📍 พื้นที่คร่าวๆ: ' + entry.loc,
+      '📱 อุปกรณ์: ' + entry.dev + (entry.scr ? (' (' + entry.scr + ')') : ''),
+      '🆔 รหัสจำเครื่อง: ' + entry.cid,
+      '📄 หน้าเว็บ: ' + entry.pg,
+      '⚡ กิจกรรม: ' + entry.act,
+      '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━',
+      'โควต้าส่งเมลคงเหลือวันนี้: ' + Math.max(0, remainingQuota - 1) + ' ฉบับ (ระบบจะส่งตารางสรุปทุก IP ของวันนี้อัตโนมัติตอน 00:05 น.)',
+      'หากเป็นเครื่องของคุณเองและไม่อยากให้เตือน ให้นำรหัส ' + entry.cid + ' หรือ IP ' + entry.ip + ' ไปใส่ใน PRIVATE_IGNORE_DEVICES / PRIVATE_IGNORE_IPS'
+    ].join('\n');
+
+    const htmlBody =
+      '<div style="font-family:Segoe UI,Tahoma,sans-serif;max-width:560px;margin:0 auto;background:#0f172a;color:#e2e8f0;border-radius:14px;overflow:hidden;border:1px solid #1e293b;">' +
+        '<div style="background:' + badgeColor + ';padding:14px 20px;color:#ffffff;">' +
+          '<div style="font-size:11px;letter-spacing:1px;text-transform:uppercase;opacity:0.9;">KPGreenergy Planner • Private Access Monitor</div>' +
+          '<div style="font-size:17px;font-weight:700;margin-top:2px;">' + _escapeHtmlVisitor(badgeText) + '</div>' +
+        '</div>' +
+        '<div style="padding:18px 20px;">' +
+          '<table style="width:100%;border-collapse:collapse;font-size:13px;">' +
+            '<tr><td style="padding:7px 0;color:#94a3b8;width:135px;">🕒 วัน-เวลา</td><td style="padding:7px 0;color:#f8fafc;font-weight:600;">' + _escapeHtmlVisitor(entry.t) + ' น.</td></tr>' +
+            '<tr><td style="padding:7px 0;color:#94a3b8;border-top:1px solid #1e293b;">🌐 IP Address</td><td style="padding:7px 0;color:#38bdf8;font-weight:700;font-family:monospace;font-size:14px;border-top:1px solid #1e293b;">' + _escapeHtmlVisitor(entry.ip) + '</td></tr>' +
+            '<tr><td style="padding:7px 0;color:#94a3b8;border-top:1px solid #1e293b;">📡 ค่ายเน็ต (ISP)</td><td style="padding:7px 0;color:#f8fafc;border-top:1px solid #1e293b;">' + _escapeHtmlVisitor(entry.isp) + (entry.net && entry.net !== '-' ? ' <span style="color:#94a3b8;font-size:11px;">(' + _escapeHtmlVisitor(entry.net) + ')</span>' : '') + '</td></tr>' +
+            '<tr><td style="padding:7px 0;color:#94a3b8;border-top:1px solid #1e293b;">📍 พื้นที่คร่าวๆ</td><td style="padding:7px 0;color:#f8fafc;border-top:1px solid #1e293b;">' + _escapeHtmlVisitor(entry.loc) + '</td></tr>' +
+            '<tr><td style="padding:7px 0;color:#94a3b8;border-top:1px solid #1e293b;">📱 อุปกรณ์</td><td style="padding:7px 0;color:#f8fafc;border-top:1px solid #1e293b;">' + _escapeHtmlVisitor(entry.dev) + (entry.scr ? ' <span style="color:#94a3b8;font-size:11px;">[' + _escapeHtmlVisitor(entry.scr) + ']</span>' : '') + '</td></tr>' +
+            '<tr><td style="padding:7px 0;color:#94a3b8;border-top:1px solid #1e293b;">🆔 รหัสจำเครื่อง</td><td style="padding:7px 0;color:#fbbf24;font-family:monospace;font-weight:600;border-top:1px solid #1e293b;">' + _escapeHtmlVisitor(entry.cid) + '</td></tr>' +
+            '<tr><td style="padding:7px 0;color:#94a3b8;border-top:1px solid #1e293b;">📄 หน้าเว็บ</td><td style="padding:7px 0;color:#f8fafc;border-top:1px solid #1e293b;">' + _escapeHtmlVisitor(entry.pg) + '</td></tr>' +
+            '<tr><td style="padding:7px 0;color:#94a3b8;border-top:1px solid #1e293b;">⚡ กิจกรรม</td><td style="padding:7px 0;color:#f8fafc;font-weight:600;border-top:1px solid #1e293b;">' + _escapeHtmlVisitor(entry.act) + '</td></tr>' +
+          '</table>' +
+          '<div style="margin-top:14px;padding-top:12px;border-top:1px solid #1e293b;font-size:11px;color:#94a3b8;line-height:1.5;">' +
+            '🔒 แจ้งเตือนส่วนตัวเฉพาะเจ้าของระบบ • โควต้าเมลคงเหลือวันนี้: <strong style="color:#cbd5e1;">' + Math.max(0, remainingQuota - 1) + '</strong> ฉบับ<br>' +
+            '💡 หากเป็นเครื่องของคุณเอง สามารถยกเว้นได้โดยนำ <code style="color:#fbbf24;">' + _escapeHtmlVisitor(entry.cid) + '</code> หรือ <code style="color:#38bdf8;">' + _escapeHtmlVisitor(entry.ip) + '</code> ใส่ใน PRIVATE_IGNORE_DEVICES / PRIVATE_IGNORE_IPS' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    MailApp.sendEmail({
+      to: recipient,
+      subject: subject,
+      body: plainBody,
+      htmlBody: htmlBody,
+      name: 'KPG Web Monitor (Private)'
+    });
+
+    if (eventType === 'visit') {
+      cache.put(cacheKey, '1', 1500); // 25 min dedup
+    }
+
+    return createJsonResponse({ status: 'sent', remaining_quota: Math.max(0, remainingQuota - 1) });
+  } catch (err) {
+    Logger.log('handlePrivateVisitorAlert error: ' + err);
+    return createJsonResponse({ status: 'error', message: err.toString() });
+  }
+}
+
+/**
+ * สรุปรายชื่อ IP ผู้เข้าใช้งานเว็บทั้งหมดของวันนั้น ส่งเข้า Email ส่วนตัววันละ 1 ฉบับ (รันอัตโนมัติ 00:05 น.)
+ */
+function sendDailyVisitorEmailDigest() {
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const isEnabled = String(props.getProperty('VISITOR_EMAIL_ENABLED') || '').toLowerCase() === 'true';
+    if (!isEnabled) return;
+
+    const recipient = _getPrivateAlertRecipient();
+    if (!recipient) return;
+
+    const pack = _readAndOptionallyClearPrivateVisitorLogs(true);
+    const logs = pack.logs || [];
+    if (logs.length === 0) {
+      Logger.log('DailyVisitorEmailDigest: 0 visits on ' + pack.log_date + ' (skipped email).');
+      return;
+    }
+
+    const uniqueIps = {};
+    const uniqueDevs = {};
+    let editCount = 0;
+    for (let i = 0; i < logs.length; i++) {
+      uniqueIps[logs[i].ip] = true;
+      uniqueDevs[logs[i].cid] = true;
+      if (logs[i].ev === 'edit') editCount++;
+    }
+    const ipCount = Object.keys(uniqueIps).length;
+    const devCount = Object.keys(uniqueDevs).length;
+
+    let rowsHtml = '';
+    for (let i = 0; i < logs.length; i++) {
+      const r = logs[i];
+      const bg = (i % 2 === 0) ? '#0f172a' : '#111827';
+      const evBadge = r.ev === 'edit'
+        ? '<span style="background:#ea580c;color:#fff;padding:2px 6px;border-radius:4px;font-size:10px;font-weight:700;">แก้ไข</span>'
+        : '<span style="background:#059669;color:#fff;padding:2px 6px;border-radius:4px;font-size:10px;font-weight:700;">เข้าชม</span>';
+      rowsHtml +=
+        '<tr style="background:' + bg + ';">' +
+          '<td style="padding:7px 8px;border-bottom:1px solid #1e293b;white-space:nowrap;color:#cbd5e1;">' + _escapeHtmlVisitor((r.t || '').slice(11, 19) || r.t) + '</td>' +
+          '<td style="padding:7px 8px;border-bottom:1px solid #1e293b;">' + evBadge + '</td>' +
+          '<td style="padding:7px 8px;border-bottom:1px solid #1e293b;font-family:monospace;color:#38bdf8;font-weight:600;">' + _escapeHtmlVisitor(r.ip) + '</td>' +
+          '<td style="padding:7px 8px;border-bottom:1px solid #1e293b;color:#e2e8f0;">' + _escapeHtmlVisitor(r.isp) + '<br><span style="color:#94a3b8;font-size:11px;">' + _escapeHtmlVisitor(r.loc) + '</span></td>' +
+          '<td style="padding:7px 8px;border-bottom:1px solid #1e293b;color:#e2e8f0;">' + _escapeHtmlVisitor(r.dev) + '<br><span style="color:#fbbf24;font-family:monospace;font-size:10px;">' + _escapeHtmlVisitor(r.cid) + '</span></td>' +
+          '<td style="padding:7px 8px;border-bottom:1px solid #1e293b;color:#cbd5e1;">' + _escapeHtmlVisitor(r.act) + '</td>' +
+        '</tr>';
+    }
+
+    const overflowNote = pack.overflow > 0
+      ? '<div style="margin-top:10px;font-size:11px;color:#fbbf24;">* มีรายการเพิ่มเติมอีก ' + pack.overflow + ' ครั้งเกินขีดจำกัดหน่วยความจำรายวัน</div>'
+      : '';
+
+    const subject = '[KPG Web] 📊 สรุป IP ผู้เข้าใช้งานประจำวัน ' + pack.log_date + ' (' + ipCount + ' IP • ' + logs.length + ' ครั้ง)';
+    const htmlBody =
+      '<div style="font-family:Segoe UI,Tahoma,sans-serif;max-width:860px;margin:0 auto;background:#0b1120;color:#e2e8f0;border-radius:14px;overflow:hidden;border:1px solid #1e293b;">' +
+        '<div style="background:#1e293b;padding:18px 22px;border-bottom:2px solid #ea580c;">' +
+          '<div style="font-size:11px;color:#fb923c;letter-spacing:1px;text-transform:uppercase;">KPGreenergy Planner • Daily Private Access Report</div>' +
+          '<div style="font-size:19px;font-weight:700;color:#ffffff;margin-top:4px;">📊 สรุปผู้เข้าใช้งานหน้าเว็บประจำวันที่ ' + _escapeHtmlVisitor(pack.log_date) + '</div>' +
+        '</div>' +
+        '<div style="padding:18px 22px;">' +
+          '<table style="width:100%;border-collapse:separate;border-spacing:8px 0;margin-bottom:16px;">' +
+            '<tr>' +
+              '<td style="background:#111827;border:1px solid #1e293b;border-radius:10px;padding:12px;text-align:center;"><div style="font-size:11px;color:#94a3b8;">จำนวน IP ไม่ซ้ำ</div><div style="font-size:22px;font-weight:800;color:#38bdf8;">' + ipCount + '</div></td>' +
+              '<td style="background:#111827;border:1px solid #1e293b;border-radius:10px;padding:12px;text-align:center;"><div style="font-size:11px;color:#94a3b8;">จำนวนเครื่อง</div><div style="font-size:22px;font-weight:800;color:#fbbf24;">' + devCount + '</div></td>' +
+              '<td style="background:#111827;border:1px solid #1e293b;border-radius:10px;padding:12px;text-align:center;"><div style="font-size:11px;color:#94a3b8;">เข้าใช้งานทั้งหมด</div><div style="font-size:22px;font-weight:800;color:#34d399;">' + logs.length + '</div></td>' +
+              '<td style="background:#111827;border:1px solid #1e293b;border-radius:10px;padding:12px;text-align:center;"><div style="font-size:11px;color:#94a3b8;">การแก้ไขข้อมูล</div><div style="font-size:22px;font-weight:800;color:#fb923c;">' + editCount + '</div></td>' +
+            '</tr>' +
+          '</table>' +
+          '<table style="width:100%;border-collapse:collapse;font-size:12px;border:1px solid #1e293b;">' +
+            '<thead><tr style="background:#1e293b;color:#94a3b8;text-align:left;">' +
+              '<th style="padding:8px;">เวลา</th>' +
+              '<th style="padding:8px;">ประเภท</th>' +
+              '<th style="padding:8px;">IP Address</th>' +
+              '<th style="padding:8px;">ค่ายเน็ต / พื้นที่</th>' +
+              '<th style="padding:8px;">อุปกรณ์ / Device ID</th>' +
+              '<th style="padding:8px;">กิจกรรม</th>' +
+            '</tr></thead>' +
+            '<tbody>' + rowsHtml + '</tbody>' +
+          '</table>' +
+          overflowNote +
+        '</div>' +
+      '</div>';
+
+    MailApp.sendEmail({
+      to: recipient,
+      subject: subject,
+      body: 'สรุปผู้เข้าใช้งาน KPGreenergy Planner วันที่ ' + pack.log_date + ' | IP ไม่ซ้ำ: ' + ipCount + ' | เข้าชมทั้งหมด: ' + logs.length + ' ครั้ง | แก้ไขข้อมูล: ' + editCount + ' ครั้ง (กรุณาเปิดดูในโหมด HTML เพื่อดูตารางเต็ม)',
+      htmlBody: htmlBody,
+      name: 'KPG Web Monitor (Private)'
+    });
+    Logger.log('✅ Sent Daily Visitor Email Digest (' + logs.length + ' entries) to ' + recipient);
+  } catch (err) {
+    Logger.log('sendDailyVisitorEmailDigest error: ' + err);
+  }
+}
+
+/**
+ * 🚀 ฟังก์ชันเปิดใช้งานระบบแจ้งเตือน IP เข้าอีเมลส่วนตัว (กด Run ใน Apps Script 1 ครั้งจบ!)
+ * - ส่งเข้า Gmail เจ้าของสคริปต์อัตโนมัติ (หรือตาม PRIVATE_ALERT_EMAIL_OVERRIDE ด้านบน)
+ * - ตั้งเวลาส่งตารางสรุป IP รายวันทุกคืน 00:05 น. (Asia/Bangkok)
+ * - ส่งอีเมลทดสอบยืนยันให้ 1 ฉบับทันที
+ */
+function enablePrivateVisitorEmailAlert() {
+  const props = PropertiesService.getScriptProperties();
+  const recipient = _getPrivateAlertRecipient();
+  if (!recipient) {
+    throw new Error('ไม่พบอีเมลปลายทาง กรุณาระบุอีเมลของคุณในตัวแปร PRIVATE_ALERT_EMAIL_OVERRIDE ก่อนกด Run ครับ');
+  }
+
+  props.setProperty('VISITOR_EMAIL_ENABLED', 'true');
+  props.setProperty('VISITOR_ALERT_EMAIL', recipient);
+
+  // ลบทริกเกอร์เดิมก่อนสร้างใหม่ (ป้องกันซ้ำ)
+  const triggers = ScriptApp.getProjectTriggers();
+  for (let i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === 'sendDailyVisitorEmailDigest') {
+      ScriptApp.deleteTrigger(triggers[i]);
+    }
+  }
+
+  // สร้างทริกเกอร์ส่งตารางสรุปทุก IP ประจำวัน เวลา 00:05 น.
+  ScriptApp.newTrigger('sendDailyVisitorEmailDigest')
+    .timeBased()
+    .everyDays(1)
+    .atHour(0)
+    .nearMinute(5)
+    .inTimezone('Asia/Bangkok')
+    .create();
+
+  const quota = MailApp.getRemainingDailyQuota();
+  MailApp.sendEmail({
+    to: recipient,
+    subject: '[KPG Web] ✅ เปิดระบบแจ้งเตือน IP เข้าใช้งานเว็บส่วนตัวสำเร็จแล้ว',
+    body:
+      'ระบบแจ้งเตือน IP ผู้เข้าใช้งานหน้าเว็บ KPGreenergy Planner (แบบส่วนตัวรู้คนเดียว 100%) เปิดทำงานแล้วครับ!\n\n' +
+      '• อีเมลรับแจ้งเตือน: ' + recipient + '\n' +
+      '• การแจ้งเตือนทันที: แจ้งเมื่อมี IP เข้าใช้งานใหม่ (กันยิงซ้ำ 30 นาทีต่อ IP เดิม) และแจ้งเมื่อมีการแก้ไขข้อมูล\n' +
+      '• ตารางสรุปทุก IP รายวัน: ส่งอัตโนมัติทุกวันเวลา 00:05 น. (เวลาไทย)\n' +
+      '• ความเป็นส่วนตัว: ไม่แสดงบนหน้าเว็บ และไม่สร้างแท็บ Log ใน Google Sheet ตัวกลาง\n' +
+      '• โควต้าส่งเมลคงเหลือวันนี้: ' + Math.max(0, quota - 1) + ' ฉบับ\n\n' +
+      '🌐 ' + DASHBOARD_PUBLIC_URL,
+    name: 'KPG Web Monitor (Private)'
+  });
+
+  Logger.log('✅ เปิดระบบแจ้งเตือน IP เข้าอีเมล ' + recipient + ' เรียบร้อยแล้ว! (โควต้าเมลคงเหลือวันนี้: ' + Math.max(0, quota - 1) + ')');
+}
+
+/**
+ * 🧪 ทดสอบส่งอีเมลแจ้งเตือน IP ตัวอย่าง + ดูโควต้าเมลคงเหลือวันนี้
+ */
+function testPrivateVisitorEmailNow() {
+  const recipient = _getPrivateAlertRecipient();
+  const quota = MailApp.getRemainingDailyQuota();
+  const res = handlePrivateVisitorAlert({
+    secret: WEBHOOK_SECRET,
+    event_type: 'visit',
+    timestamp: Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss'),
+    ip: '49.228.xxx.xxx (TEST)',
+    device_id: 'DEV-TEST01',
+    device_label: 'Windows PC • Chrome (ทดสอบ)',
+    isp: 'AIS Fibre (ตัวอย่างทดสอบ)',
+    location: 'Bangkok, Thailand',
+    network_type: 'Wi-Fi / เน็ตบ้าน-ออฟฟิศ',
+    page: 'Dashboard หลัก',
+    action_detail: 'ทดสอบการแจ้งเตือน IP เข้าอีเมลส่วนตัว',
+    screen: '1920x1080',
+    send_instant: true
+  });
+  Logger.log('🧪 Test sent to ' + recipient + ' | Quota before: ' + quota + ' | Result: ' + res.getContent());
+}
+
+/**
+ * 🛑 ปิดระบบแจ้งเตือน IP เข้าอีเมลส่วนตัวทั้งหมด
+ */
+function stopPrivateVisitorEmailAlerts() {
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty('VISITOR_EMAIL_ENABLED', 'false');
+  const triggers = ScriptApp.getProjectTriggers();
+  for (let i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === 'sendDailyVisitorEmailDigest') {
+      ScriptApp.deleteTrigger(triggers[i]);
+    }
+  }
+  Logger.log('🛑 ปิดระบบแจ้งเตือน IP เข้าอีเมลส่วนตัวและลบทริกเกอร์รายวันเรียบร้อยแล้ว');
 }

@@ -4,6 +4,7 @@ import re
 import csv
 import io
 import time
+import hashlib
 import threading
 import requests
 from datetime import datetime, date
@@ -477,6 +478,292 @@ class ProjectCreateRequest(BaseModel):
 
 
 
+# =========================================================================
+# SILENT PRIVATE VISITOR TELEMETRY (OWNER-ONLY EMAIL VIA APPS SCRIPT)
+# =========================================================================
+_VISITOR_LOCK = threading.Lock()
+_GEOIP_CACHE: Dict[str, Dict[str, Any]] = {}
+_VISITOR_LAST_PING: Dict[str, float] = {}
+_VISITOR_LAST_EMAIL: Dict[str, float] = {}
+_IP_TO_DEVICE_ID: Dict[str, str] = {}
+
+VISITOR_INSTANT_COOLDOWN_SEC = int(os.environ.get("VISITOR_INSTANT_COOLDOWN_SEC", "1800"))  # 30 min per IP+Device
+VISITOR_LOG_DEDUP_SEC = int(os.environ.get("VISITOR_LOG_DEDUP_SEC", "300"))                # 5 min for plain refresh
+VISITOR_EDIT_COOLDOWN_SEC = int(os.environ.get("VISITOR_EDIT_COOLDOWN_SEC", "120"))        # 2 min for edits
+
+_BOT_UA_KEYWORDS = (
+    "bot", "crawler", "spider", "slurp", "headless", "lighthouse",
+    "uptimerobot", "pingdom", "statuscake", "healthcheck", "kube-probe",
+    "render/", "google-apps-script", "python-requests", "curl/", "wget/",
+    "go-http-client", "axios/", "facebookexternalhit", "whatsapp",
+    "slackbot", "discordbot", "telegrambot", "ahrefs", "semrush",
+    "bytespider", "petalbot", "mj12bot", "dataprovider", "censys", "zgrab"
+)
+
+def _extract_client_ip(request: Request) -> str:
+    try:
+        headers = request.headers
+        for hdr in ("cf-connecting-ip", "true-client-ip", "x-forwarded-for", "x-real-ip"):
+            val = headers.get(hdr)
+            if val:
+                first_ip = val.split(",")[0].strip()
+                if first_ip:
+                    return first_ip
+        if request.client and request.client.host:
+            return str(request.client.host).strip()
+    except Exception:
+        pass
+    return "unknown"
+
+def _is_private_ip(ip: str) -> bool:
+    if not ip or ip in ("unknown", "localhost", "::1", "0.0.0.0"):
+        return True
+    if ip.startswith(("127.", "10.", "192.168.", "169.254.", "fc", "fd", "fe80:")):
+        return True
+    if ip.startswith("172."):
+        try:
+            second = int(ip.split(".")[1])
+            if 16 <= second <= 31:
+                return True
+        except Exception:
+            pass
+    return False
+
+def _is_automated_bot(ua: str, ip: str) -> bool:
+    ua_l = (ua or "").lower()
+    if not ua_l:
+        return True
+    # LINE in-app browser is a real human user
+    if "line/" in ua_l or "liff" in ua_l:
+        return False
+    for kw in _BOT_UA_KEYWORDS:
+        if kw in ua_l:
+            return True
+    return False
+
+def _parse_user_agent(ua: str) -> Dict[str, Any]:
+    s = ua or ""
+    sl = s.lower()
+    is_line = ("line/" in sl or "liff" in sl)
+    is_fb = ("fban" in sl or "fbav" in sl)
+
+    if "iphone" in sl:
+        os_name = "iPhone (iOS)"
+    elif "ipad" in sl:
+        os_name = "iPad (iPadOS)"
+    elif "android" in sl:
+        os_name = "Android"
+    elif "windows" in sl:
+        os_name = "Windows PC"
+    elif "macintosh" in sl or "mac os x" in sl:
+        os_name = "Mac (macOS)"
+    elif "linux" in sl:
+        os_name = "Linux"
+    else:
+        os_name = "อุปกรณ์อื่นๆ"
+
+    if is_line:
+        browser = "แอป LINE"
+    elif is_fb:
+        browser = "แอป Facebook"
+    elif "edg/" in sl or "edge/" in sl:
+        browser = "Edge"
+    elif "samsungbrowser" in sl:
+        browser = "Samsung Internet"
+    elif "opr/" in sl or "opera" in sl:
+        browser = "Opera"
+    elif "firefox/" in sl or "fxios/" in sl:
+        browser = "Firefox"
+    elif "chrome/" in sl or "crios/" in sl:
+        browser = "Chrome"
+    elif "safari/" in sl:
+        browser = "Safari"
+    else:
+        browser = "Browser"
+
+    label = f"{os_name} • {browser}"
+    return {
+        "os": os_name,
+        "browser": browser,
+        "is_line_app": is_line,
+        "label": label
+    }
+
+def _lookup_geoip(ip: str) -> Dict[str, str]:
+    if _is_private_ip(ip):
+        return {"isp": "Local / Private Network", "location": "Localhost", "network_type": "Internal"}
+
+    now_ts = time.time()
+    with _VISITOR_LOCK:
+        cached = _GEOIP_CACHE.get(ip)
+        if cached and (now_ts - cached.get("_ts", 0)) < 86400:
+            return {
+                "isp": cached.get("isp", "-"),
+                "location": cached.get("location", "-"),
+                "network_type": cached.get("network_type", "-")
+            }
+
+    result = {"isp": "-", "location": "-", "network_type": "-"}
+    try:
+        r = requests.get(
+            f"http://ip-api.com/json/{ip}?fields=status,country,regionName,city,isp,org,mobile",
+            timeout=3
+        )
+        if r.status_code == 200:
+            j = r.json()
+            if j.get("status") == "success":
+                isp = (j.get("isp") or j.get("org") or "-").strip()
+                loc_parts = [p for p in [j.get("city"), j.get("regionName"), j.get("country")] if p]
+                # Deduplicate adjacent identical names (e.g. Bangkok, Bangkok)
+                dedup_loc = []
+                for p in loc_parts:
+                    if not dedup_loc or dedup_loc[-1].lower() != str(p).lower():
+                        dedup_loc.append(str(p))
+                result["isp"] = isp
+                result["location"] = ", ".join(dedup_loc) if dedup_loc else "-"
+                result["network_type"] = "เน็ตมือถือ (Mobile)" if j.get("mobile") else "Wi-Fi / เน็ตบ้าน-ออฟฟิศ"
+    except Exception:
+        pass
+
+    if result["isp"] == "-":
+        try:
+            r2 = requests.get(f"https://ipwho.is/{ip}", timeout=3)
+            if r2.status_code == 200:
+                j2 = r2.json()
+                if j2.get("success"):
+                    conn = j2.get("connection") or {}
+                    result["isp"] = (conn.get("isp") or conn.get("org") or "-").strip()
+                    loc_parts = [p for p in [j2.get("city"), j2.get("region"), j2.get("country")] if p]
+                    dedup_loc = []
+                    for p in loc_parts:
+                        if not dedup_loc or dedup_loc[-1].lower() != str(p).lower():
+                            dedup_loc.append(str(p))
+                    result["location"] = ", ".join(dedup_loc) if dedup_loc else "-"
+        except Exception:
+            pass
+
+    with _VISITOR_LOCK:
+        if len(_GEOIP_CACHE) > 500:
+            _GEOIP_CACHE.clear()
+        _GEOIP_CACHE[ip] = dict(result, _ts=now_ts)
+    return result
+
+def record_private_visitor_event(
+    request: Request,
+    event_type: str = "visit",
+    page_label: str = "Dashboard หลัก",
+    action_detail: str = "เปิดใช้งานหน้าเว็บ",
+    device_id: str = "",
+    screen_str: str = "",
+    referrer_str: str = ""
+):
+    """
+    Silently captures visitor IP + Device + GeoIP and forwards to Google Apps Script
+    for owner-only private Email alerts & midnight Daily Digest. Never blocks response.
+    """
+    try:
+        ip = _extract_client_ip(request)
+        ua = request.headers.get("user-agent", "")
+        if event_type == "visit" and _is_automated_bot(ua, ip):
+            return
+
+        cid = str(device_id or request.headers.get("x-kpg-cid") or "").strip()[:32]
+        with _VISITOR_LOCK:
+            if cid:
+                _IP_TO_DEVICE_ID[ip] = cid
+                if len(_IP_TO_DEVICE_ID) > 500:
+                    _IP_TO_DEVICE_ID.clear()
+            else:
+                cid = _IP_TO_DEVICE_ID.get(ip) or ("IP-" + hashlib.md5(f"{ip}|{ua}".encode("utf-8", errors="ignore")).hexdigest()[:6].upper())
+
+            now_ts = time.time()
+            session_key = f"{ip}|{cid}"
+            ping_key = f"{session_key}|{event_type}|{page_label}"
+
+            # Avoid duplicate pings from rapid page refreshes within 5 minutes
+            if event_type == "visit":
+                last_ping = _VISITOR_LAST_PING.get(ping_key, 0)
+                if (now_ts - last_ping) < VISITOR_LOG_DEDUP_SEC:
+                    return
+                _VISITOR_LAST_PING[ping_key] = now_ts
+                last_email = _VISITOR_LAST_EMAIL.get(session_key, 0)
+                should_send_instant = (now_ts - last_email) >= VISITOR_INSTANT_COOLDOWN_SEC
+                if should_send_instant:
+                    _VISITOR_LAST_EMAIL[session_key] = now_ts
+            else:
+                edit_email_key = f"edit|{session_key}"
+                last_edit_email = _VISITOR_LAST_EMAIL.get(edit_email_key, 0)
+                should_send_instant = (now_ts - last_edit_email) >= VISITOR_EDIT_COOLDOWN_SEC
+                if should_send_instant:
+                    _VISITOR_LAST_EMAIL[edit_email_key] = now_ts
+
+            if len(_VISITOR_LAST_PING) > 1000:
+                _VISITOR_LAST_PING.clear()
+            if len(_VISITOR_LAST_EMAIL) > 1000:
+                _VISITOR_LAST_EMAIL.clear()
+
+        target_url = getattr(engine, "google_sheet_webapp_url", "") or DEFAULT_WEBAPP_URL
+        if not target_url or "script.google.com" not in target_url:
+            return
+
+        ua_info = _parse_user_agent(ua)
+        ts_str = bkk_now().strftime("%Y-%m-%d %H:%M:%S")
+
+        def _dispatch():
+            try:
+                geo = _lookup_geoip(ip)
+                payload = {
+                    "action": "visitor_alert",
+                    "secret": WEBHOOK_SECRET,
+                    "event_type": event_type,
+                    "timestamp": ts_str,
+                    "ip": ip,
+                    "device_id": cid,
+                    "device_label": ua_info["label"],
+                    "os": ua_info["os"],
+                    "browser": ua_info["browser"],
+                    "is_line_app": ua_info["is_line_app"],
+                    "isp": geo.get("isp", "-"),
+                    "location": geo.get("location", "-"),
+                    "network_type": geo.get("network_type", "-"),
+                    "page": page_label,
+                    "action_detail": action_detail[:200],
+                    "screen": str(screen_str or "")[:32],
+                    "referrer": str(referrer_str or "")[:180],
+                    "send_instant": should_send_instant
+                }
+                requests.post(target_url, json=payload, timeout=15, allow_redirects=True)
+            except Exception:
+                pass
+
+        threading.Thread(target=_dispatch, daemon=True).start()
+    except Exception:
+        pass
+
+
+@app.post("/api/telemetry/ping")
+async def telemetry_ping(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    cid = str(body.get("cid") or "").strip()
+    page_raw = str(body.get("page") or "/").strip()
+    page_label = "LINE LIFF Form" if "liff" in page_raw.lower() else "Dashboard หลัก"
+    screen_str = str(body.get("screen") or "").strip()
+    ref_str = str(body.get("ref") or "").strip()
+    record_private_visitor_event(
+        request=request,
+        event_type="visit",
+        page_label=page_label,
+        action_detail="เปิดใช้งานหน้าเว็บ",
+        device_id=cid,
+        screen_str=screen_str,
+        referrer_str=ref_str
+    )
+    return {"ok": True}
+
+
 @app.get("/", response_class=HTMLResponse)
 async def serve_index():
     index_path = os.path.join(STATIC_DIR, "index.html")
@@ -705,7 +992,7 @@ async def get_cal_progress_weights(
     }
 
 @app.post("/api/projects")
-async def create_new_project(req: ProjectCreateRequest):
+async def create_new_project(req: ProjectCreateRequest, request: Request):
     global DATA_VERSION, LAST_UPDATE_TIME
     
     # Validate password if configured
@@ -729,6 +1016,13 @@ async def create_new_project(req: ProjectCreateRequest):
             args=(new_prj,),
             daemon=True
         ).start()
+
+        record_private_visitor_event(
+            request=request,
+            event_type="edit",
+            page_label="Dashboard หลัก",
+            action_detail=f"เพิ่มไซต์งานใหม่: {new_prj.get('name', name)} (Lot: {new_prj.get('lot', '-')}, {new_prj.get('capacity_kwp', 0)} kWp)"
+        )
 
         return {
             "success": True,
@@ -881,7 +1175,7 @@ async def get_issues_endpoint(
     }
 
 @app.post("/api/issues")
-async def create_issue_endpoint(req: IssueCreateRequest):
+async def create_issue_endpoint(req: IssueCreateRequest, request: Request):
     if req.password != EDITOR_PASSWORD:
         raise HTTPException(status_code=401, detail="รหัสผ่านไม่ถูกต้อง กรุณาระบุรหัสผ่านที่ถูกต้องเพื่อยืนยัน")
     if not req.description.strip():
@@ -889,6 +1183,12 @@ async def create_issue_endpoint(req: IssueCreateRequest):
     
     new_issue = engine.add_issue(req.dict())
     notify_data_updated()
+    record_private_visitor_event(
+        request=request,
+        event_type="edit",
+        page_label="Dashboard หลัก",
+        action_detail=f"แจ้งปัญหาใหม่ ({new_issue.get('id', '')}): {new_issue.get('site_name', '-')} - {str(req.description).strip()[:60]}"
+    )
     
     # Sync to Google Sheet Web App if configured
     target_write_url = getattr(engine, "google_sheet_webapp_url", "") or DEFAULT_WEBAPP_URL
@@ -929,7 +1229,7 @@ async def create_issue_endpoint(req: IssueCreateRequest):
     }
 
 @app.post("/api/issues/{issue_id}/update")
-async def update_issue_endpoint(issue_id: str, req: IssueUpdateRequest):
+async def update_issue_endpoint(issue_id: str, req: IssueUpdateRequest, request: Request):
     if req.password != EDITOR_PASSWORD:
         raise HTTPException(status_code=401, detail="รหัสผ่านไม่ถูกต้อง กรุณาระบุรหัสผ่านที่ถูกต้องเพื่อยืนยัน")
     
@@ -964,6 +1264,12 @@ async def update_issue_endpoint(issue_id: str, req: IssueUpdateRequest):
         raise HTTPException(status_code=404, detail="ไม่พบรหัสปัญหานี้ในระบบ")
         
     notify_data_updated()
+    record_private_visitor_event(
+        request=request,
+        event_type="edit",
+        page_label="Dashboard หลัก",
+        action_detail=f"อัปเดตปัญหา {issue_id}: {updated.get('site_name', '-')} ({updated.get('status', '-')})"
+    )
     
     # Sync to Google Sheet Web App if configured
     target_write_url = getattr(engine, "google_sheet_webapp_url", "") or DEFAULT_WEBAPP_URL
@@ -1007,6 +1313,12 @@ async def delete_issue_endpoint(issue_id: str, request: Request):
         raise HTTPException(status_code=404, detail="ไม่พบรายการปัญหาที่จะลบ")
         
     notify_data_updated()
+    record_private_visitor_event(
+        request=request,
+        event_type="edit",
+        page_label="Dashboard หลัก",
+        action_detail=f"ลบรายการปัญหา {issue_id}"
+    )
 
     # Delete row from Google Sheet Weekly_Issues so it does not reappear on periodic sync
     target_write_url = getattr(engine, "google_sheet_webapp_url", "") or DEFAULT_WEBAPP_URL
@@ -1071,7 +1383,7 @@ def background_upload_photo_to_drive(project_id: str, prj_name: str, slot: int, 
         print(f"[Photo Drive Sync Warning] Could not sync to Google Drive: {e}")
 
 @app.post("/api/projects/{project_id}/photos")
-async def upload_project_photo_endpoint(project_id: str, req: PhotoUploadRequest):
+async def upload_project_photo_endpoint(project_id: str, req: PhotoUploadRequest, request: Request):
     if req.password != EDITOR_PASSWORD:
         raise HTTPException(status_code=401, detail="รหัสผ่านไม่ถูกต้อง กรุณาระบุรหัสผ่านที่ถูกต้องเพื่อยืนยัน")
     
@@ -1103,6 +1415,12 @@ async def upload_project_photo_endpoint(project_id: str, req: PhotoUploadRequest
         ).start()
             
     notify_data_updated()
+    record_private_visitor_event(
+        request=request,
+        event_type="edit",
+        page_label="Dashboard หลัก",
+        action_detail=f"อัปโหลดรูปภาพ: {prj_name} (ช่องที่ {req.slot}: {saved_slot.get('title', '')})"
+    )
     return {
         "success": True,
         "message": "บันทึกรูปภาพสำเร็จ",
@@ -1143,7 +1461,7 @@ async def delete_project_photo_endpoint(project_id: str, slot: int, request: Req
     return {"success": success, "message": f"ลบรูปภาพ Slot {slot} สำเร็จ"}
 
 @app.post("/api/update-milestone")
-async def update_milestone(req: MilestoneUpdateRequest):
+async def update_milestone(req: MilestoneUpdateRequest, request: Request):
     # Verify Password (from Web Editor or LINE LIFF)
     if req.password != EDITOR_PASSWORD:
         raise HTTPException(
@@ -1168,6 +1486,12 @@ async def update_milestone(req: MilestoneUpdateRequest):
     
     notify_data_updated()
     updated_project = engine.projects_dict[req.project_id]
+    record_private_visitor_event(
+        request=request,
+        event_type="edit",
+        page_label="LINE LIFF Form" if "liff" in str(req.updated_by or "").lower() else "Dashboard หลัก",
+        action_detail=f"อัปเดตงาน: {updated_project.get('name', req.project_id)} • {req.milestone_name} ({round(pct * 100)}%)"
+    )
     
     # 2. Write-back to Google Sheet via Google Apps Script Web App
     gsheet_synced = False

@@ -1,7 +1,30 @@
 let liffProjects = [];
 let liffCurrentProject = null;
 
+function _kpgInitLiffTelemetry() {
+  try {
+    let cid = localStorage.getItem('kpg_cid');
+    if (!cid) {
+      const rnd = Math.random().toString(36).slice(2, 8).toUpperCase();
+      cid = 'DEV-' + rnd;
+      localStorage.setItem('kpg_cid', cid);
+    }
+    fetch('/api/telemetry/ping', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-KPG-CID': cid },
+      body: JSON.stringify({
+        cid: cid,
+        page: '/liff',
+        screen: `${window.screen ? window.screen.width : 0}x${window.screen ? window.screen.height : 0}`,
+        ref: document.referrer || ''
+      }),
+      keepalive: true
+    }).catch(() => {});
+  } catch (e) {}
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
+  _kpgInitLiffTelemetry();
   lucide.createIcons();
   
   // Set default dates (Thailand Timezone UTC+7)

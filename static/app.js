@@ -129,7 +129,31 @@ async function setScurveViewMode(mode) {
 window.setScurveViewMode = setScurveViewMode;
 
 // Initialize on page load
+function _kpgInitClientTelemetry() {
+  try {
+    let cid = localStorage.getItem('kpg_cid');
+    if (!cid) {
+      const rnd = Math.random().toString(36).slice(2, 8).toUpperCase();
+      cid = 'DEV-' + rnd;
+      localStorage.setItem('kpg_cid', cid);
+    }
+    const payload = {
+      cid: cid,
+      page: window.location.pathname || '/',
+      screen: `${window.screen ? window.screen.width : 0}x${window.screen ? window.screen.height : 0}`,
+      ref: document.referrer || ''
+    };
+    fetch('/api/telemetry/ping', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-KPG-CID': cid },
+      body: JSON.stringify(payload),
+      keepalive: true
+    }).catch(() => {});
+  } catch (e) {}
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
+  _kpgInitClientTelemetry();
   syncThemeToggleButtons();
   lucide.createIcons();
   await loadInitialData();
