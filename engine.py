@@ -8,7 +8,7 @@ from typing import Dict, List, Any, Optional
 EXCEL_PATH = os.environ.get('EXCEL_PATH', os.path.join(os.path.dirname(__file__), 'Weekly Progress R2.xlsx'))
 CACHE_PATH = os.path.join(os.path.dirname(__file__), 'data_cache.json')
 BACKUP_CACHE_PATH = os.path.join(os.path.dirname(__file__), 'data_cache_backup.json')
-DEFAULT_SHEET_ID = os.environ.get('GOOGLE_SHEET_ID', '1ERBqRnmVGYi7JCqzqTbJMmeh41ShAHWfBmLJW96IC7Y')
+DEFAULT_SHEET_ID = os.environ.get('GOOGLE_SHEET_ID', '1aPUK_Lpe2629DxU1fVGdcrE5IqTvnNXbU-ejaYRIrqU')
 DEFAULT_WEBAPP_URL = os.environ.get(
     'DEFAULT_WEBAPP_URL',
     'https://script.google.com/macros/s/AKfycbx139TsQvyxZslZKF0wmHRI0EuXWaRVaU0Vt5TthJvyWevkMCZ57S_alqHTOgELQEMs4A/exec'

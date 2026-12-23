@@ -422,21 +422,127 @@ function findSheetFlexible(ss, targetNames) {
 }
 
 function findPlanSheet(ss) {
-  return findSheetFlexible(ss, ['MASTER', 'Master', 'Plan', 'PLAN', 'Master Plan', 'MasterPlan']) || ss.getSheetByName('MASTER') || ss.getSheetByName('Plan');
+  if (!ss) return null;
+  return ss.getSheetByName('MASTER') || findSheetFlexible(ss, ['MASTER', 'Master', 'Master Plan', 'MasterPlan']);
 }
 
 function findProgressSheet(ss) {
-  return findSheetFlexible(ss, ['data Progress', 'Progress', 'PROGRESS', 'Data Progress']) || ss.getSheetByName('data Progress') || ss.getSheetByName('Progress') || ss.getActiveSheet();
+  if (!ss) return null;
+  const exact = ss.getSheetByName('Progress') || ss.getSheetByName('data Progress') || ss.getSheetByName('Data Progress');
+  if (exact) return exact;
+  // Strict match only (NEVER fall back to ss.getActiveSheet() on a production spreadsheet!)
+  const allSheets = ss.getSheets();
+  for (let i = 0; i < allSheets.length; i++) {
+    const nm = allSheets[i].getName().trim().toLowerCase();
+    if ((nm === 'progress' || nm === 'data progress') && !nm.includes('cal') && !nm.includes('summary')) {
+      return allSheets[i];
+    }
+  }
+  return null;
 }
 
 /**
- * บันทึกการสร้าง/อัปเดตโครงการใหม่ลงใน Google Sheet (ชีต MASTER/Plan และ data Progress)
+ * 🛡️ PRODUCTION SAFETY SHIELD #1: แปลงสตริงวันที่ (YYYY-MM-DD หรือ DD/MM/YYYY) เป็น Date Object แท้ของ Google Sheets
+ * เพื่อรักษา Date Format และไม่ให้สูตรคำนวณวันที่ในชีตจริงเพี้ยน
+ */
+function _toSheetDateValue(val) {
+  if (val === null || val === undefined || val === '') return '';
+  if (val instanceof Date && !isNaN(val.getTime())) return val;
+  const s = String(val).trim();
+  if (!s) return '';
+  const isoMatch = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (isoMatch) {
+    const y = parseInt(isoMatch[1], 10);
+    const m = parseInt(isoMatch[2], 10);
+    const d = parseInt(isoMatch[3], 10);
+    if (y >= 2000 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return new Date(y, m - 1, d);
+    }
+  }
+  const dmyMatch = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  if (dmyMatch) {
+    const d = parseInt(dmyMatch[1], 10);
+    const m = parseInt(dmyMatch[2], 10);
+    let y = parseInt(dmyMatch[3], 10);
+    if (y < 100) y += 2000;
+    if (y > 2400) y -= 543;
+    if (y >= 2000 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return new Date(y, m - 1, d);
+    }
+  }
+  return s;
+}
+
+/**
+ * 🛡️ PRODUCTION SAFETY SHIELD #2: ป้องกันการเขียนทับเซลล์ที่มีสูตร (=...) 100%
+ * อ่าน getFormulas() ก่อนเสมอ — หากช่องไหนมีสูตร จะข้ามช่องนั้นทันทีโดยไม่แตะต้องสูตรเดิมเด็ดขาด!
+ */
+function _safeWriteCellsPreservingFormulas(sheet, row, startCol, newValues) {
+  const numCols = newValues.length;
+  const range = sheet.getRange(row, startCol, 1, numCols);
+  const existingFormulas = range.getFormulas()[0];
+  const protectedCols = [];
+  let wroteCount = 0;
+
+  // ถ้าไม่มีสูตรเลยในแถวช่วงนี้ เขียนทีเดียวแบบ Atomic (เร็วและแม่นยำ)
+  let hasAnyFormula = false;
+  for (let i = 0; i < numCols; i++) {
+    if (existingFormulas[i] && String(existingFormulas[i]).trim().startsWith('=')) {
+      hasAnyFormula = true;
+      protectedCols.push(startCol + i);
+    }
+  }
+
+  if (!hasAnyFormula) {
+    range.setValues([newValues]);
+    return { wrote: numCols, protectedCols: [] };
+  }
+
+  // มีสูตรอยู่ในบางช่อง -> เขียนเฉพาะช่องที่ไม่มีสูตรเท่านั้น (ห้ามทับสูตรเด็ดขาด)
+  for (let i = 0; i < numCols; i++) {
+    if (existingFormulas[i] && String(existingFormulas[i]).trim().startsWith('=')) {
+      continue;
+    }
+    sheet.getRange(row, startCol + i).setValue(newValues[i]);
+    wroteCount++;
+  }
+  return { wrote: wroteCount, protectedCols: protectedCols };
+}
+
+/**
+ * 🛡️ PRODUCTION SAFETY SHIELD #3: ตรวจสอบหัวคอลัมน์ (Start / Finish / %) ก่อนเขียนทุกครั้ง
+ * ป้องกันกรณีมีการแทรกหรือเลื่อนคอลัมน์ใน Google Sheet จริงแล้วเขียนลงผิดช่อง
+ */
+function _verifyMilestoneColumnHeaders(sheet, subHeaderRow, colStart, checkPctCol) {
+  try {
+    const width = checkPctCol ? 3 : 2;
+    const hdrs = sheet.getRange(subHeaderRow, colStart, 1, width).getValues()[0];
+    const h0 = String(hdrs[0] || '').trim().toLowerCase();
+    const h1 = String(hdrs[1] || '').trim().toLowerCase();
+    const h2 = checkPctCol ? String(hdrs[2] || '').trim().toLowerCase() : '%';
+    const okStart = h0.includes('start') || h0.includes('เริ่ม');
+    const okFinish = h1.includes('finish') || h1.includes('end') || h1.includes('เสร็จ');
+    const okPct = !checkPctCol || h2.includes('%') || h2.includes('pct') || h2.includes('weight');
+    return okStart && okFinish && okPct;
+  } catch (e) {
+    return false;
+  }
+}
+
+/**
+ * บันทึกการสร้าง/อัปเดตโครงการใหม่ลงใน Google Sheet (ชีต MASTER และ Progress) — พร้อมระบบป้องกันการทับสูตร 100%
  */
 function handleCreateProject(data) {
+  const lock = LockService.getScriptLock();
+  const gotLock = lock.tryLock(10000);
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const planSheet = findPlanSheet(ss);
     const progSheet = findProgressSheet(ss);
+
+    if (!planSheet && !progSheet) {
+      return createJsonResponse({ status: 'error', message: 'ไม่พบแท็บ MASTER หรือ Progress ในไฟล์นี้ (ยกเลิกการเขียนเพื่อความปลอดภัย)' });
+    }
 
     const orderNo = data.order_no || '';
     const projectName = String(data.name || data.project_name || '').trim();
@@ -450,7 +556,7 @@ function handleCreateProject(data) {
     const installType = data.installation_type || 'Solar Rooftop';
     const typeCode = parseInt(data.type_code || 1);
 
-    // 1. บันทึกลงในชีต data Progress (หรือ Progress)
+    // 1. บันทึกลงในชีต Progress (เช็กสูตรก่อนเขียนทุกช่อง!)
     let progTargetRow = -1;
     if (progSheet) {
       const lastRow = progSheet.getLastRow();
@@ -470,12 +576,12 @@ function handleCreateProject(data) {
 
       // Col A: PM, Col B: ธุรกิจ (BU), Col C: Order No, Col D: Name, Col E: Lot, Col F: Capacity, Col G: Installation
       const existingPm = progTargetRow <= progSheet.getLastRow() ? (progSheet.getRange(progTargetRow, 1).getValue() || '') : '';
-      progSheet.getRange(progTargetRow, 1, 1, 7).setValues([[
+      _safeWriteCellsPreservingFormulas(progSheet, progTargetRow, 1, [
         existingPm, bu, orderNo, projectName, lot, capacity, installType
-      ]]);
+      ]);
     }
 
-    // 2. บันทึกลงในชีต MASTER (ข้อมูลเริ่มที่แถว 5 เป็นต้นไป)
+    // 2. บันทึกลงในชีต MASTER (ข้อมูลเริ่มที่แถว 5 เป็นต้นไป — เช็กสูตรก่อนเขียนทุกช่อง!)
     let planTargetRow = -1;
     if (planSheet) {
       const lastRow = planSheet.getLastRow();
@@ -494,28 +600,28 @@ function handleCreateProject(data) {
       }
 
       // Col 1: BU, Col 2: Order No, Col 3: Name, Col 4: Lot, Col 5: Capacity, Col 6: Install, Col 7: Type Code
-      planSheet.getRange(planTargetRow, 1, 1, 7).setValues([[
+      _safeWriteCellsPreservingFormulas(planSheet, planTargetRow, 1, [
         bu, orderNo, projectName, lot, capacity, installType, typeCode
-      ]]);
+      ]);
 
-      // หากมีข้อมูล milestones ส่งมาด้วย ให้กรอก Planned Start / Finish / Weight ลงในแต่ละช่องแบบ Batch Write
+      // หากมีข้อมูล milestones ส่งมาด้วย ให้กรอก Planned Start / Finish / Weight แบบเช็กสูตรและใช้ Date Object แท้
       if (data.milestones && Array.isArray(data.milestones)) {
         const milestoneValues = [];
         for (let mIdx = 0; mIdx < Math.min(data.milestones.length, 33); mIdx++) {
           const m = data.milestones[mIdx];
           let w = parseFloat(m.weight || 0);
           if (w > 1.0) w = w / 100.0;
-          milestoneValues.push(m.planned_start || '');
-          milestoneValues.push(m.planned_finish || '');
+          milestoneValues.push(_toSheetDateValue(m.planned_start || ''));
+          milestoneValues.push(_toSheetDateValue(m.planned_finish || ''));
           milestoneValues.push(w);
         }
-        if (milestoneValues.length > 0) {
-          planSheet.getRange(planTargetRow, 8, 1, milestoneValues.length).setValues([milestoneValues]);
+        if (milestoneValues.length > 0 && _verifyMilestoneColumnHeaders(planSheet, 3, 8, true)) {
+          _safeWriteCellsPreservingFormulas(planSheet, planTargetRow, 8, milestoneValues);
         }
       }
     }
 
-    // 3. บันทึก Log ลง Log_Updates
+    // 3. บันทึก Log ลง Log_Updates (ถ้ามีแท็บนี้อยู่แล้วเท่านั้น — ไม่สร้างแท็บใหม่เอง)
     const logSheet = ss.getSheetByName('Log_Updates');
     if (logSheet) {
       const nowStr = Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss');
@@ -526,10 +632,14 @@ function handleCreateProject(data) {
 
     return createJsonResponse({
       status: 'success',
-      message: 'สร้าง/บันทึกโครงการ ' + projectName + ' ลงในชีต ' + (planSheet ? planSheet.getName() : 'MASTER') + ' และ ' + (progSheet ? progSheet.getName() : 'Progress') + ' สำเร็จแล้ว'
+      message: 'สร้าง/บันทึกโครงการ ' + projectName + ' ลงในชีต ' + (planSheet ? planSheet.getName() : 'MASTER') + ' และ ' + (progSheet ? progSheet.getName() : 'Progress') + ' สำเร็จแล้ว (ป้องกันการทับสูตร 100%)'
     });
   } catch (err) {
     return createJsonResponse({ status: 'error', message: err.toString() });
+  } finally {
+    if (gotLock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
   }
 }
 
@@ -682,15 +792,17 @@ function handleDeletePhoto(data) {
 }
 
 /**
- * บันทึกข้อมูลลงเซลล์ใน Google Sheet (ไม่จำกัดจำนวนแถว + รองรับล้างวันที่ + แม่นยำ 100%)
+ * บันทึกข้อมูลลงเซลล์ใน Google Sheet (Production-Safe: ตรวจสอบหัวคอลัมน์ + ป้องกันทับสูตร 100% + ใช้ Date แท้ + ScriptLock)
  */
 function handleUpdateMilestone(data) {
+  const lock = LockService.getScriptLock();
+  const gotLock = lock.tryLock(10000);
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const progSheet = findProgressSheet(ss);
 
     if (!progSheet) {
-      return createJsonResponse({ status: 'error', message: 'ไม่พบชีต Progress' });
+      return createJsonResponse({ status: 'error', message: 'ไม่พบชีต Progress (ยกเลิกการเขียนเพื่อความปลอดภัย)' });
     }
 
     const orderNo = String(data.order_no || '').trim();
@@ -748,40 +860,55 @@ function handleUpdateMilestone(data) {
       return createJsonResponse({ status: 'error', message: 'ไม่พบโครงการ: ' + (projectName || orderNo) });
     }
 
-    // คำนวณคอลัมน์ของ Milestone
+    // คำนวณคอลัมน์ของ Milestone — จับคู่จากชื่อหัวคอลัมน์แถว 3 ก่อนเสมอ เพื่อกันกรณีมีการแทรก/เลื่อนคอลัมน์ในชีตจริง!
     let targetCol = -1;
-    if (milestoneIdx >= 0 && milestoneIdx < 33) {
-      targetCol = 8 + (milestoneIdx * 3);
-    } else if (milestoneName) {
-      const headerRow3 = progSheet.getRange(3, 8, 1, 99).getValues()[0];
-      for (let c = 0; c < headerRow3.length; c += 3) {
+    const maxColsCheck = Math.min(Math.max(105, progSheet.getLastColumn() - 7), 120);
+    if (milestoneName && maxColsCheck >= 3) {
+      const headerRow3 = progSheet.getRange(3, 8, 1, maxColsCheck).getValues()[0];
+      for (let c = 0; c < headerRow3.length; c++) {
         const title = String(headerRow3[c] || '').trim().toLowerCase();
-        if (title && (title === milestoneName || title.includes(milestoneName) || milestoneName.includes(title))) {
+        if (title && title === milestoneName && _verifyMilestoneColumnHeaders(progSheet, 4, 8 + c, true)) {
           targetCol = 8 + c;
           break;
         }
       }
+      if (targetCol === -1) {
+        const normM = milestoneName.replace(/\s+/g, '');
+        for (let c = 0; c < headerRow3.length; c++) {
+          const title = String(headerRow3[c] || '').trim().toLowerCase().replace(/\s+/g, '');
+          if (title && (title === normM || title.includes(normM) || normM.includes(title)) && _verifyMilestoneColumnHeaders(progSheet, 4, 8 + c, true)) {
+            targetCol = 8 + c;
+            break;
+          }
+        }
+      }
+    }
+    if (targetCol === -1 && milestoneIdx >= 0 && milestoneIdx < 33) {
+      const candidateCol = 8 + (milestoneIdx * 3);
+      if (_verifyMilestoneColumnHeaders(progSheet, 4, candidateCol, true)) {
+        targetCol = candidateCol;
+      }
     }
     
     if (targetCol === -1) {
-      return createJsonResponse({ status: 'error', message: 'ไม่พบคอลัมน์ Milestone: ' + (milestoneName || milestoneIdx) });
+      return createJsonResponse({ status: 'error', message: 'ไม่พบคอลัมน์ Milestone ที่หัวตารางตรงตามรูปแบบ Start/Finish/% (ยกเลิกการเขียนเพื่อความปลอดภัยของชีตจริง): ' + (milestoneName || milestoneIdx) });
     }
 
-    // เขียนค่าลงเซลล์แบบ Atomic Call (รองรับทั้งการอัปเดตและการล้างค่าวันที่ให้ว่างได้จริง)
+    // เขียนค่าลงเซลล์อย่างปลอดภัย (ใช้ Date Object แท้ + ห้ามเขียนทับเซลล์ที่มีสูตร =... เด็ดขาด!)
     const currentCells = progSheet.getRange(targetRow, targetCol, 1, 3).getValues()[0];
-    const newStart = hasActualStart ? actualStart : currentCells[0];
-    let newFinish = hasActualFinish ? actualFinish : currentCells[1];
+    const newStart = hasActualStart ? _toSheetDateValue(actualStart) : currentCells[0];
+    let newFinish = hasActualFinish ? _toSheetDateValue(actualFinish) : currentCells[1];
     if (actualPct < 1.0) {
       newFinish = ''; // เคลียร์วันเสร็จสิ้นหากความคืบหน้ายังไม่ถึง 100%
     }
-    progSheet.getRange(targetRow, targetCol, 1, 3).setValues([[newStart, newFinish, actualPct]]);
+    const writeRes = _safeWriteCellsPreservingFormulas(progSheet, targetRow, targetCol, [newStart, newFinish, actualPct]);
 
-    // หากมีการระบุ planned_finish หรือ planned_start ให้อัปเดตลงชีต MASTER โดยค้นหาแถวที่ตรงกับชื่อโครงการใน MASTER (แถว 5 ถึงแถวสุดท้ายจริง)
+    // หากมีการระบุ planned_finish หรือ planned_start ให้อัปเดตลงชีต MASTER โดยค้นหาแถวและหัวคอลัมน์ที่ตรงกัน + ป้องกันทับสูตร 100%
     const hasPlanStart = data.has_planned_start === true || (data.planned_start !== undefined && data.planned_start !== '');
     const hasPlanFinish = data.has_planned_finish === true || (data.planned_finish !== undefined && data.planned_finish !== '');
     if (hasPlanStart || hasPlanFinish) {
-      const planSheet = ss.getSheetByName('MASTER') || findPlanSheet(ss);
-      if (planSheet && targetCol > 0) {
+      const planSheet = findPlanSheet(ss);
+      if (planSheet) {
         const mLastRow = Math.max(5, planSheet.getLastRow());
         const mNumRows = Math.max(1, mLastRow - 4);
         const mRangeData = planSheet.getRange(5, 2, mNumRows, 2).getValues(); // Col B = Order, Col C = Name
@@ -805,29 +932,52 @@ function handleUpdateMilestone(data) {
             }
           }
         }
-        if (masterRow > 0) {
-          const planCells = planSheet.getRange(masterRow, targetCol, 1, 2).getValues()[0];
-          const pStart = hasPlanStart ? String(data.planned_start || '').trim() : planCells[0];
-          const pFinish = hasPlanFinish ? String(data.planned_finish || '').trim() : planCells[1];
-          planSheet.getRange(masterRow, targetCol, 1, 2).setValues([[pStart, pFinish]]);
+        // ตรวจสอบหัวคอลัมน์ใน MASTER (แถว 2 = ชื่อ Milestone, แถว 3 = Start/Finish)
+        let masterCol = -1;
+        const mMaxCols = Math.min(Math.max(105, planSheet.getLastColumn() - 7), 120);
+        if (milestoneName && mMaxCols >= 2) {
+          const mHdrRow2 = planSheet.getRange(2, 8, 1, mMaxCols).getValues()[0];
+          const normM = milestoneName.replace(/\s+/g, '');
+          for (let c = 0; c < mHdrRow2.length; c++) {
+            const t = String(mHdrRow2[c] || '').trim().toLowerCase();
+            if (t && (t === milestoneName || t.replace(/\s+/g, '') === normM) && _verifyMilestoneColumnHeaders(planSheet, 3, 8 + c, false)) {
+              masterCol = 8 + c;
+              break;
+            }
+          }
+        }
+        if (masterCol === -1 && _verifyMilestoneColumnHeaders(planSheet, 3, targetCol, false)) {
+          masterCol = targetCol;
+        }
+        if (masterRow > 0 && masterCol > 0) {
+          const planCells = planSheet.getRange(masterRow, masterCol, 1, 2).getValues()[0];
+          const pStart = hasPlanStart ? _toSheetDateValue(String(data.planned_start || '').trim()) : planCells[0];
+          const pFinish = hasPlanFinish ? _toSheetDateValue(String(data.planned_finish || '').trim()) : planCells[1];
+          _safeWriteCellsPreservingFormulas(planSheet, masterRow, masterCol, [pStart, pFinish]);
         }
       }
     }
 
-    // บันทึก Log ลงชีต Log_Updates (ถ้ามีชีตนี้)
+    // บันทึก Log ลงชีต Log_Updates (เฉพาะถ้ามีแท็บนี้อยู่แล้วเท่านั้น)
     const logSheet = ss.getSheetByName('Log_Updates');
     if (logSheet) {
       const nowStr = Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss');
       logSheet.appendRow([nowStr, data.updated_by || 'Web App', data.project_name || '', data.milestone_name || '', (actualPct * 100).toFixed(0) + '%', actualStart, actualFinish, data.note || '2-Way API', 'Row ' + targetRow]);
     }
 
+    const protMsg = writeRes.protectedCols.length > 0 ? ' (ข้ามเซลล์ที่มีสูตรไว้ให้ปลอดภัยแล้ว)' : '';
     return createJsonResponse({
       status: 'success',
-      message: 'อัปเดต ' + (data.project_name || '') + ' (Row ' + targetRow + ') สำเร็จ (' + (actualPct * 100).toFixed(0) + '%)'
+      message: 'อัปเดต ' + (data.project_name || '') + ' (Row ' + targetRow + ') สำเร็จ (' + (actualPct * 100).toFixed(0) + '%)' + protMsg,
+      protected_formula_cols: writeRes.protectedCols
     });
 
   } catch (err) {
     return createJsonResponse({ status: 'error', message: err.toString() });
+  } finally {
+    if (gotLock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
   }
 }
 
