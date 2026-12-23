@@ -24,7 +24,7 @@ EDITOR_PASSWORD = os.environ.get("EDITOR_PASSWORD", "KPGEditor")
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "kpg_sec_webhook_2026")
 DEFAULT_WEBAPP_URL = os.environ.get(
     "DEFAULT_WEBAPP_URL",
-    "https://script.google.com/macros/s/AKfycbx139TsQvyxZslZKF0wmHRI0EuXWaRVaU0Vt5TthJvyWevkMCZ57S_alqHTOgELQEMs4A/exec"
+    "https://script.google.com/macros/s/AKfycbwMUfDT-vTvYdVkfEJ_4CZ80CwH4DLHXR93jVAPU_vPiUFDurz3dsDxg33NVSnzbHI4sA/exec"
 )
 
 # Enable CORS with sensible origins and Render domain regex support

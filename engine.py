@@ -11,7 +11,7 @@ BACKUP_CACHE_PATH = os.path.join(os.path.dirname(__file__), 'data_cache_backup.j
 DEFAULT_SHEET_ID = os.environ.get('GOOGLE_SHEET_ID', '1aPUK_Lpe2629DxU1fVGdcrE5IqTvnNXbU-ejaYRIrqU')
 DEFAULT_WEBAPP_URL = os.environ.get(
     'DEFAULT_WEBAPP_URL',
-    'https://script.google.com/macros/s/AKfycbx139TsQvyxZslZKF0wmHRI0EuXWaRVaU0Vt5TthJvyWevkMCZ57S_alqHTOgELQEMs4A/exec'
+    'https://script.google.com/macros/s/AKfycbwMUfDT-vTvYdVkfEJ_4CZ80CwH4DLHXR93jVAPU_vPiUFDurz3dsDxg33NVSnzbHI4sA/exec'
 )
 
 # Standard Thailand Timezone (UTC+7, Asia/Bangkok) for 100% consistent daily calculations on any cloud server
