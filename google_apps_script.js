@@ -24,6 +24,21 @@
 const WEBHOOK_DASHBOARD_URL = 'https://kpgreenergy-planner-dev01.onrender.com/api/webhook';
 const WEBHOOK_SECRET = 'kpg_sec_webhook_2026';
 
+// 🛡️ ไฟล์แยกสำหรับเก็บแท็บเสริม (Weekly_Issues, Project_Photos, LINE_Daily_Snapshot)
+// เพื่อห้ามสร้างแท็บใหม่ใดๆ และห้ามมีเมนู/ป๊อปอัปเพิ่มเข้ามาในไฟล์ Google Sheet จริง 100%!
+const AUX_STORAGE_SHEET_ID = '1ERBqRnmVGYi7JCqzqTbJMmeh41ShAHWfBmLJW96IC7Y';
+
+function _getAuxStorageSpreadsheet() {
+  try {
+    if (AUX_STORAGE_SHEET_ID) {
+      return SpreadsheetApp.openById(AUX_STORAGE_SHEET_ID);
+    }
+  } catch (e) {
+    Logger.log('Aux storage spreadsheet open warning: ' + e);
+  }
+  return null;
+}
+
 /**
  * 1. Installable Trigger: ทำงานทุกครั้งที่มีการพิมพ์/แก้ไขในเซลล์ของ Google Sheet
  */
@@ -204,10 +219,11 @@ function installedOnEdit(e) {
 }
 
 /**
- * ฟังก์ชันดึงรายการปัญหาทั้งหมดจากชีต Weekly_Issues
+ * ฟังก์ชันดึงรายการปัญหาทั้งหมดจากชีตแยก (Weekly_Issues) — ไม่ยุ่งกับชีตจริง
  */
 function getAllIssuesFromSheet() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const ss = _getAuxStorageSpreadsheet();
+  if (!ss) return [];
   const issueSheet = ss.getSheetByName('Weekly_Issues') || ss.getSheetByName('Issues');
   if (!issueSheet) return [];
   const lastRow = issueSheet.getLastRow();
@@ -644,11 +660,14 @@ function handleCreateProject(data) {
 }
 
 /**
- * บันทึกปัญหาลงในชีต Weekly_Issues (พร้อมระบบป้องกัน ID ชนกันระหว่างโครงการ)
+ * บันทึกปัญหาลงในชีตแยก Weekly_Issues (ไม่สร้างแท็บในชีตจริง 100%)
  */
 function handleIssueSync(data) {
   try {
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const ss = _getAuxStorageSpreadsheet();
+    if (!ss) {
+      return createJsonResponse({ status: 'error', message: 'ไม่สามารถเปิดไฟล์เก็บแท็บเสริม (Aux Storage) ได้' });
+    }
     let issueSheet = ss.getSheetByName('Weekly_Issues') || ss.getSheetByName('Issues');
     if (!issueSheet) {
       issueSheet = ss.insertSheet('Weekly_Issues');
@@ -728,11 +747,12 @@ function handleIssueSync(data) {
 }
 
 /**
- * ลบรายการปัญหาออกจากชีต Weekly_Issues แบบ 2-Way (ไม่ให้เด้งกลับมาหลังซิงก์)
+ * ลบรายการปัญหาออกจากชีตแยก Weekly_Issues แบบ 2-Way (ไม่ยุ่งกับชีตจริง)
  */
 function handleDeleteIssue(data) {
   try {
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const ss = _getAuxStorageSpreadsheet();
+    if (!ss) return createJsonResponse({ status: 'success', deleted: 0 });
     const issueSheet = ss.getSheetByName('Weekly_Issues') || ss.getSheetByName('Issues');
     if (!issueSheet) {
       return createJsonResponse({ status: 'success', deleted: 0 });
@@ -759,11 +779,12 @@ function handleDeleteIssue(data) {
 }
 
 /**
- * ลบข้อมูลรูปภาพออกจากชีต Project_Photos แบบ 2-Way
+ * ลบข้อมูลรูปภาพออกจากชีตแยก Project_Photos แบบ 2-Way (ไม่ยุ่งกับชีตจริง)
  */
 function handleDeletePhoto(data) {
   try {
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const ss = _getAuxStorageSpreadsheet();
+    if (!ss) return createJsonResponse({ status: 'success', deleted: 0 });
     const photoSheet = ss.getSheetByName('Project_Photos') || ss.getSheetByName('Photos');
     if (!photoSheet) {
       return createJsonResponse({ status: 'success', deleted: 0 });
@@ -1110,8 +1131,11 @@ function handlePhotoUpload(data) {
       fileId = data.drive_file_id || '';
     }
 
-    // 4. บันทึก Metadata ลงชีต Project_Photos
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    // 4. บันทึก Metadata ลงชีตแยก Project_Photos (ไม่สร้างแท็บในชีตจริง 100%)
+    const ss = _getAuxStorageSpreadsheet();
+    if (!ss) {
+      return createJsonResponse({ status: 'error', message: 'ไม่สามารถเปิดไฟล์เก็บแท็บเสริม (Aux Storage) ได้' });
+    }
     let photoSheet = ss.getSheetByName('Project_Photos') || ss.getSheetByName('Photos');
     if (!photoSheet) {
       photoSheet = ss.insertSheet('Project_Photos');
@@ -1175,11 +1199,14 @@ function handlePhotoUpload(data) {
 }
 
 /**
- * ดึงรายการรูปภาพของโครงการจากชีต Project_Photos
+ * ดึงรายการรูปภาพของโครงการจากชีตแยก Project_Photos (ไม่ยุ่งกับชีตจริง)
  */
 function handleGetPhotos(data) {
   try {
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const ss = _getAuxStorageSpreadsheet();
+    if (!ss) {
+      return createJsonResponse({ status: 'success', photos: [] });
+    }
     const photoSheet = ss.getSheetByName('Project_Photos') || ss.getSheetByName('Photos');
     if (!photoSheet) {
       return createJsonResponse({ status: 'success', photos: [] });
@@ -1281,13 +1308,6 @@ function setupRealtimeSyncTrigger() {
   }
 
   Logger.log('✅ เปิดซิงก์เรียลไทม์ (MASTER & Progress) เรียบร้อยแล้ว (ลบ KeepRenderAwake เก่าออก ' + removedKeepAlive + ' รายการ)');
-  try {
-    SpreadsheetApp.getActiveSpreadsheet().toast(
-      'เปิดซิงก์เรียลไทม์ (MASTER & Progress) เรียบร้อยแล้ว (ลบตัวกันหลับเก่า ' + removedKeepAlive + ' รายการ)',
-      '✅ ระบบซิงก์พร้อมทำงาน',
-      6
-    );
-  } catch (e) {}
 }
 
 /**
@@ -1303,13 +1323,6 @@ function removeOldKeepAliveTriggers() {
     }
   }
   Logger.log('🛑 ลบทริกเกอร์ KeepRenderAwake จำนวน ' + removed + ' รายการเรียบร้อยแล้ว');
-  try {
-    SpreadsheetApp.getActiveSpreadsheet().toast(
-      'ลบทริกเกอร์กัน Render หลับเรียบร้อยแล้ว (' + removed + ' รายการ)',
-      '🛑 ยกเลิกตัวกันหลับสำเร็จ',
-      5
-    );
-  } catch (e) {}
 }
 
 /**
@@ -1520,10 +1533,11 @@ function buildCurrentDailySnapshot() {
 }
 
 /**
- * บันทึก Snapshot ลงในแท็บซ่อน LINE_Daily_Snapshot (ไม่จำกัดขนาด 9KB เหมือน PropertiesService)
+ * บันทึก Snapshot ลงในไฟล์แยก (ไม่สร้างแท็บใดๆ ในไฟล์ Google Sheet จริง 100%)
  */
 function saveDailySnapshotToSheet(snap) {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const ss = _getAuxStorageSpreadsheet();
+  if (!ss) return;
   let sheet = ss.getSheetByName(LINE_SNAPSHOT_SHEET_NAME);
   if (!sheet) {
     sheet = ss.insertSheet(LINE_SNAPSHOT_SHEET_NAME);
@@ -1567,10 +1581,11 @@ function saveDailySnapshotToSheet(snap) {
 }
 
 /**
- * โหลด Snapshot จุดอ้างอิงของเมื่อวานจากแท็บ LINE_Daily_Snapshot
+ * โหลด Snapshot จุดอ้างอิงของเมื่อวานจากไฟล์แยก (ไม่ยุ่งกับชีตจริง)
  */
 function loadDailySnapshotFromSheet() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const ss = _getAuxStorageSpreadsheet();
+  if (!ss) return null;
   const sheet = ss.getSheetByName(LINE_SNAPSHOT_SHEET_NAME);
   if (!sheet) return null;
   const lastRow = sheet.getLastRow();
@@ -1962,18 +1977,11 @@ function sendDailyLineSummary() {
 }
 
 /**
- * ทดสอบส่งเข้า LINE ทันทีจากเมนู Google Sheet (ไม่ล้าง Baseline ประจำวัน)
+ * ทดสอบส่งเข้า LINE ทันที (ไม่ล้าง Baseline ประจำวัน — ไม่มีป๊อปอัปบนหน้าชีต)
  */
 function testSendDailyLineSummaryNow() {
   const res = executeDailyLineSummary(true);
   Logger.log('🧪 [TestDailyLineSummary] ' + JSON.stringify(res));
-  try {
-    SpreadsheetApp.getActiveSpreadsheet().toast(
-      res.status === 'success' ? res.message : ('❌ ' + res.message),
-      res.status === 'success' ? '✅ ส่งทดสอบเข้า LINE สำเร็จ' : '⚠️ ส่งไม่สำเร็จ',
-      6
-    );
-  } catch (e) {}
   return res;
 }
 
@@ -2108,15 +2116,6 @@ function setupDailyLineSummaryTrigger(silent) {
   }
 
   Logger.log('🔔 เปิดตั้งเวลาส่งสรุปรายวันเข้า LINE ทุกวันเวลา 00:00 น. (Asia/Bangkok) เรียบร้อยแล้ว!');
-  if (!silent) {
-    try {
-      SpreadsheetApp.getActiveSpreadsheet().toast(
-        'เปิดแจ้งเตือนสรุปรายวันเข้า LINE ทุกวัน 00:00 น. เรียบร้อยแล้ว!',
-        '🔔 เปิดแจ้งเตือน LINE สำเร็จ',
-        6
-      );
-    } catch (e) {}
-  }
 }
 
 /**
@@ -2132,61 +2131,9 @@ function stopDailyLineSummaryTrigger(silent) {
     }
   }
   Logger.log('🛑 ปิดทริกเกอร์ส่งสรุป LINE จำนวน ' + removed + ' รายการเรียบร้อยแล้ว');
-  if (!silent) {
-    try {
-      SpreadsheetApp.getActiveSpreadsheet().toast('ปิดการส่งสรุปเข้า LINE อัตโนมัติแล้ว', '🛑 ปิดแจ้งเตือน LINE', 5);
-    } catch (e) {}
-  }
 }
 
-/**
- * หน้าต่างตั้งค่า LINE Token / Group ID ผ่านเมนูบน Google Sheet โดยตรง
- */
-function configureLineCredentialsDialog() {
-  const ui = SpreadsheetApp.getUi();
-  const props = _getLineProps();
-  const curTarget = props.getProperty('LINE_TARGET_ID') || '';
-
-  const tokenResp = ui.prompt(
-    '⚙️ ตั้งค่า LINE Official Account (ขั้นที่ 1/2)',
-    'วาง Channel Access Token (Long-lived) จาก LINE Developers Console:\n(เว้นว่างหากต้องการใช้ Token เดิม)',
-    ui.ButtonSet.OK_CANCEL
-  );
-  if (tokenResp.getSelectedButton() !== ui.Button.OK) return;
-  const newToken = tokenResp.getResponseText().trim();
-  if (newToken) {
-    props.setProperty('LINE_CHANNEL_ACCESS_TOKEN', newToken);
-  }
-
-  const targetResp = ui.prompt(
-    '⚙️ ตั้งค่าปลายทาง LINE (ขั้นที่ 2/2)',
-    'ใส่ Group ID (ขึ้นต้นด้วย C...) หรือ User ID (ขึ้นต้นด้วย U...)\nหรือเว้นว่างไว้เพื่อส่งแบบ Broadcast ถึงเพื่อน OA ทุกคน\n\nค่าปัจจุบัน: ' + (curTarget || '(Broadcast)'),
-    ui.ButtonSet.OK_CANCEL
-  );
-  if (targetResp.getSelectedButton() !== ui.Button.OK) return;
-  props.setProperty('LINE_TARGET_ID', targetResp.getResponseText().trim());
-
-  ui.alert('✅ บันทึกการตั้งค่า LINE เรียบร้อยแล้ว!\nกดเมนู "🔔 เปิดส่งสรุปเข้า LINE ทุกวัน 00:00 น." หรือ "📨 ทดสอบส่งสรุปเข้า LINE ทันที" ได้เลยครับ');
-}
-
-/**
- * สร้างเมนูทางลัดบนแถบเมนูของ Google Sheet อัตโนมัติเมื่อเปิดไฟล์
- */
-function onOpen() {
-  try {
-    SpreadsheetApp.getUi()
-      .createMenu('⚡ KPGreenergy Sync')
-      .addItem('⚡ เปิดซิงก์เรียลไทม์ (MASTER & Progress)', 'setupRealtimeSyncTrigger')
-      .addSeparator()
-      .addItem('⚙️ ตั้งค่า LINE Official Account (Token / Group ID)', 'configureLineCredentialsDialog')
-      .addItem('🔔 เปิดส่งสรุปเข้า LINE ทุกวัน 00:00 น.', 'setupDailyLineSummaryTrigger')
-      .addItem('📨 ทดสอบส่งสรุปเข้า LINE ทันที', 'testSendDailyLineSummaryNow')
-      .addItem('🛑 ปิดส่งสรุปเข้า LINE อัตโนมัติ', 'stopDailyLineSummaryTrigger')
-      .addSeparator()
-      .addItem('🛑 ลบทริกเกอร์กัน Render หลับที่ค้างอยู่', 'removeOldKeepAliveTriggers')
-      .addToUi();
-  } catch (e) {}
-}
+// (ไม่มีฟังก์ชัน onOpen / ไม่มีเมนูเสริม / ไม่มีป๊อปอัปใดๆ บนหน้า Google Sheet จริง 100%)
 
 // =========================================================================
 // 🔒 PRIVATE OWNER-ONLY IP VISITOR ALERT VIA EMAIL (ไม่โชว์บนเว็บ / ไม่สร้างแท็บในชีต)
