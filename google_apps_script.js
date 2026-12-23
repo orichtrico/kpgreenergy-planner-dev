@@ -20,8 +20,8 @@
  * 4. นำไปใช้งานได้ทันที! เมื่อมีการพิมพ์แก้ไข % หรือวันที่ในชีต Progress หน้าเว็บ Render จะอัปเดตแบบ Real-time ทันทีครับ
  */
 
-// 🌐 URL และ Secret Key ของ Web Dashboard บน Render
-const WEBHOOK_DASHBOARD_URL = 'https://kpgreenergy-planner-dev01.onrender.com/api/webhook';
+// 🌐 URL และ Secret Key ของ Web Dashboard (VPS: kpg-planner.duckdns.org)
+const WEBHOOK_DASHBOARD_URL = 'https://kpg-planner.duckdns.org/api/webhook';
 const WEBHOOK_SECRET = 'kpg_sec_webhook_2026';
 
 // 🛡️ ไฟล์แยกสำหรับเก็บแท็บเสริม (Weekly_Issues, Project_Photos, LINE_Daily_Snapshot)
@@ -1336,7 +1336,7 @@ function removeOldKeepAliveTriggers() {
  */
 
 const LINE_SNAPSHOT_SHEET_NAME = 'LINE_Daily_Snapshot';
-const DASHBOARD_PUBLIC_URL = 'https://kpgreenergy-planner-dev01.onrender.com';
+const DASHBOARD_PUBLIC_URL = 'https://kpg-planner.duckdns.org';
 
 function _getLineProps() {
   return PropertiesService.getScriptProperties();

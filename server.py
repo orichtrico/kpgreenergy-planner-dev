@@ -29,9 +29,11 @@ DEFAULT_WEBAPP_URL = os.environ.get(
 
 # Enable CORS with sensible origins and Render domain regex support
 ALLOWED_ORIGINS = [
+    "https://kpg-planner.duckdns.org",
     "https://kpgreenergy-planner-dev01.onrender.com",
     "https://script.google.com",
     "https://script.googleusercontent.com",
+    "https://liff.line.me",
     "http://127.0.0.1:8000",
     "http://localhost:8000",
     "http://127.0.0.1",
