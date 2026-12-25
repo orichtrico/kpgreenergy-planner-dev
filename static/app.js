@@ -83,6 +83,7 @@ function toggleTheme() {
     if (globalOverview) renderPhaseOverviewTab();
     if (currentProject) renderProjectDetail();
     if (currentTab === 'comparison') renderComparisonTab();
+    if (typeof window.onOpsThemeChanged === 'function') window.onOpsThemeChanged();
   } catch (e) {}
 }
 
@@ -380,12 +381,15 @@ const TAB_BREADCRUMB_TITLES = {
   issues: 'รายงานปัญหาประจำสัปดาห์ (Weekly Issues)',
   cctv: 'กล้องวงจรปิด CCTV Real-time',
   photos: 'รายงานโครงการ & ภาพถ่ายความคืบหน้า',
-  integration: 'เชื่อมต่อ LINE Official Account & Google Sheets'
+  integration: 'เชื่อมต่อ LINE Official Account & Google Sheets',
+  'map-permit': 'แผนที่โครงการ (GPS Map) & ศูนย์ติดตามใบอนุญาต Permit',
+  ntp: 'ศูนย์ติดตามสัญญา NTP & แจ้งเตือนหมดอายุ',
+  equipment: 'ศูนย์ติดตามความพร้อมอุปกรณ์ 10 หมวด & คลังวัสดุ'
 };
 
 function switchTab(tabId) {
   currentTab = tabId;
-  const tabs = ['overview', 'project', 'comparison', 'issues', 'cctv', 'photos', 'integration'];
+  const tabs = ['overview', 'project', 'comparison', 'issues', 'cctv', 'photos', 'integration', 'map-permit', 'ntp', 'equipment'];
   
   tabs.forEach(t => {
     const el = document.getElementById(`tab-${t}`);
@@ -425,8 +429,14 @@ function switchTab(tabId) {
       renderPhotosTab();
     } else if (tabId === 'integration') {
       if (typeof loadLineDailyStatus === 'function') loadLineDailyStatus();
+    } else if (tabId === 'map-permit') {
+      if (typeof loadPermitMapTab === 'function') loadPermitMapTab(false);
+    } else if (tabId === 'ntp') {
+      if (typeof loadNtpRadarTab === 'function') loadNtpRadarTab(false);
+    } else if (tabId === 'equipment') {
+      if (typeof loadEquipmentTab === 'function') loadEquipmentTab(false);
     }
-  }, 50);
+  }, 60);
 }
 
 

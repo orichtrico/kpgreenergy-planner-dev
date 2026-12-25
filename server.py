@@ -16,6 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from engine import ProjectEngine, bkk_now, bkk_today
+from ops_intel import OperationsIntelEngine
 
 app = FastAPI(title="KPGreenergy Planner", version="1.0.0")
 
@@ -62,8 +63,9 @@ async def add_no_cache_header(request: Request, call_next):
     return response
 
 
-# Initialize Engine
+# Initialize Engine & Read-Only Operations Intelligence Engine
 engine = ProjectEngine()
+ops_intel = OperationsIntelEngine(engine)
 
 def safe_parse_progress_pct(val, fallback: Optional[float] = None) -> Optional[float]:
     """
@@ -1972,6 +1974,38 @@ async def line_messaging_webhook(request: Request):
                     print(f"[LINE Webhook Forward Warning] {ex}")
             threading.Thread(target=_fwd, daemon=True).start()
     return {"status": "ok"}
+
+# =========================================================================
+# OPERATIONS INTELLIGENCE READ-ONLY ENDPOINTS (MAP & PERMIT, NTP, EQUIPMENT)
+# =========================================================================
+@app.get("/api/ops/permit-map")
+def get_ops_permit_map(include_cc: bool = False):
+    try:
+        return ops_intel.get_permit_map_payload(include_cc=include_cc)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"ไม่สามารถโหลดข้อมูลแผนที่และใบอนุญาตได้: {e}")
+
+@app.get("/api/ops/ntp-radar")
+def get_ops_ntp_radar(include_cc: bool = False):
+    try:
+        return ops_intel.get_ntp_radar_payload(include_cc=include_cc)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"ไม่สามารถโหลดข้อมูลสัญญา NTP ได้: {e}")
+
+@app.get("/api/ops/equipment")
+def get_ops_equipment(include_cc: bool = False):
+    try:
+        return ops_intel.get_equipment_payload(include_cc=include_cc)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"ไม่สามารถโหลดข้อมูลอุปกรณ์และคลังวัสดุได้: {e}")
+
+@app.post("/api/ops/refresh")
+def refresh_ops_intel():
+    try:
+        res = ops_intel.refresh_all()
+        return {"success": True, **res}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"ไม่สามารถรีเฟรชข้อมูล Operations Intel ได้: {e}")
 
 if __name__ == "__main__":
     import uvicorn

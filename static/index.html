@@ -39,6 +39,10 @@
   
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
+
+  <!-- Leaflet Interactive Map (Zero API Key) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   
   <script>
     window.addEventListener('error', function(e) {
@@ -383,6 +387,25 @@
       background: #f8fafc;
     }
 
+    /* Leaflet Map CyFocus Theme Polish */
+    .leaflet-container {
+      font-family: 'Prompt', 'Inter', sans-serif !important;
+      z-index: 10;
+    }
+    html.cy-dark .leaflet-popup-content-wrapper,
+    html.cy-dark .leaflet-popup-tip {
+      background: #141418 !important;
+      color: #f4f4f5 !important;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    html.cy-dark .leaflet-control-attribution {
+      background: rgba(15, 15, 19, 0.78) !important;
+      color: #71717a !important;
+    }
+    html.cy-dark .leaflet-control-attribution a {
+      color: #a1a1aa !important;
+    }
+
     @media print {
       body * {
         visibility: hidden;
@@ -483,6 +506,30 @@
           <button onclick="switchTab('integration')" id="tab-btn-integration" class="cy-nav-item">
             <i data-lucide="plug-zap" class="w-4 h-4 shrink-0 text-emerald-400"></i>
             <span class="truncate">LINE & Google Sheets</span>
+          </button>
+        </nav>
+
+        <!-- Operations Intelligence (Read-Only 100% from Production Sheet) -->
+        <nav class="pt-3 border-t border-slate-200/10 space-y-1">
+          <p class="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-widest text-slate-500 flex items-center justify-between">
+            <span>Operations Intel</span>
+            <span class="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-semibold">Read-Only</span>
+          </p>
+
+          <button onclick="switchTab('map-permit')" id="tab-btn-map-permit" class="cy-nav-item">
+            <i data-lucide="map-pin" class="w-4 h-4 shrink-0 text-sky-400"></i>
+            <span class="truncate">แผนที่ & ใบอนุญาต</span>
+          </button>
+
+          <button onclick="switchTab('ntp')" id="tab-btn-ntp" class="cy-nav-item">
+            <i data-lucide="clock-alert" class="w-4 h-4 shrink-0 text-rose-400"></i>
+            <span class="truncate flex-1">สัญญา NTP & หมดอายุ</span>
+            <span id="nav-ntp-badge" class="hidden text-[10px] bg-rose-600 text-white font-bold px-1.5 py-0.5 rounded-md">0</span>
+          </button>
+
+          <button onclick="switchTab('equipment')" id="tab-btn-equipment" class="cy-nav-item">
+            <i data-lucide="package-check" class="w-4 h-4 shrink-0 text-amber-400"></i>
+            <span class="truncate">อุปกรณ์ & คลังวัสดุ</span>
           </button>
         </nav>
 
@@ -1772,6 +1819,478 @@
 
     </div>
 
+    <!-- ========================================================================= -->
+    <!-- TAB 8: OPERATIONS INTEL — INTERACTIVE GPS MAP & PERMIT COMMAND CENTER     -->
+    <!-- ========================================================================= -->
+    <div id="tab-map-permit" class="hidden space-y-6">
+
+      <!-- Header Banner -->
+      <div class="bg-white p-4 sm:p-5 rounded-2xl shadow-sm border border-slate-200/80 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div class="flex items-center space-x-3">
+          <div class="w-10 h-10 rounded-xl bg-sky-500/15 text-sky-400 flex items-center justify-center shrink-0">
+            <i data-lucide="map-pin" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 class="font-bold text-slate-900 text-base">แผนที่โครงการ (GPS Map) & ศูนย์ติดตามใบอนุญาต Permit</h2>
+              <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 border border-emerald-200">Read-Only 100%</span>
+            </div>
+            <p class="text-xs text-slate-500">ดึงข้อมูลสดจากแท็บ <code class="font-mono text-[11px]">Check list Permit</code> เชื่อมสถานะก่อสร้างจริง • ซิงก์ล่าสุด: <span id="ops-permit-synced-at">-</span></p>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2.5">
+          <label class="inline-flex items-center gap-2 text-xs font-medium text-slate-600 bg-slate-100 px-3 py-2 rounded-xl cursor-pointer select-none">
+            <input type="checkbox" id="ops-permit-include-cc" onchange="loadPermitMapTab(true)" class="rounded border-slate-300 text-orange-500 focus:ring-orange-500">
+            <span>แสดงไซต์ CC</span>
+          </label>
+          <button onclick="refreshOpsIntelAll()" id="btn-ops-refresh-permit" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-3.5 py-2 rounded-xl flex items-center gap-1.5 transition shadow-xs">
+            <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+            <span>ซิงก์ชีตล่าสุด</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- CyFocus 5-Column KPI Strip -->
+      <div class="cy-kpi-strip rounded-2xl grid grid-cols-2 lg:grid-cols-5 overflow-hidden">
+        <div class="cy-kpi-cell p-4 border-b lg:border-b-0 border-r">
+          <p class="text-[11px] text-slate-500 font-medium">โครงการทั้งหมด</p>
+          <p class="text-2xl font-bold text-slate-900 mt-1" id="ops-pm-kpi-total">-</p>
+          <p class="text-[11px] text-slate-400 mt-0.5" id="ops-pm-kpi-energized">จ่ายไฟแล้ว - ไซต์</p>
+        </div>
+        <div class="cy-kpi-cell p-4 border-b lg:border-b-0 lg:border-r">
+          <p class="text-[11px] text-slate-500 font-medium">ปักหมุดพิกัด GPS แล้ว</p>
+          <p class="text-2xl font-bold text-sky-500 mt-1" id="ops-pm-kpi-gps">-</p>
+          <p class="text-[11px] text-slate-400 mt-0.5">คลิกหมุดเปิด Google Maps ได้</p>
+        </div>
+        <div class="cy-kpi-cell p-4 border-b lg:border-b-0 border-r">
+          <p class="text-[11px] text-slate-500 font-medium">ใบอนุญาต อ.1 (ผ่าน / ยื่นแล้ว)</p>
+          <p class="text-2xl font-bold text-emerald-500 mt-1" id="ops-pm-kpi-o1">-</p>
+          <p class="text-[11px] text-slate-400 mt-0.5" id="ops-pm-kpi-o1-sub">กำลังดำเนินการ - ไซต์</p>
+        </div>
+        <div class="cy-kpi-cell p-4 border-b lg:border-b-0 lg:border-r">
+          <p class="text-[11px] text-slate-500 font-medium">ขอขนานไฟ (PEA / MEA)</p>
+          <p class="text-2xl font-bold text-amber-500 mt-1" id="ops-pm-kpi-parallel">-</p>
+          <p class="text-[11px] text-slate-400 mt-0.5">อยู่ระหว่างดำเนินการ/อนุมัติ</p>
+        </div>
+        <div class="cy-kpi-cell p-4 col-span-2 lg:col-span-1">
+          <p class="text-[11px] text-slate-500 font-medium">PVsyst เฉลี่ย PR Ratio</p>
+          <p class="text-2xl font-bold text-orange-500 mt-1" id="ops-pm-kpi-pr">-</p>
+          <p class="text-[11px] text-slate-400 mt-0.5" id="ops-pm-kpi-yield">Yield รวม - MWh/ปี</p>
+        </div>
+      </div>
+
+      <!-- Map + Permit Pipeline Side-by-Side -->
+      <div class="grid grid-cols-1 xl:grid-cols-12 gap-6">
+        <!-- Interactive Leaflet Map (7 cols) -->
+        <div class="xl:col-span-7 bg-white rounded-2xl shadow-sm border border-slate-200/80 p-4 flex flex-col">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <h3 class="font-bold text-slate-900 text-sm flex items-center gap-2">
+                <i data-lucide="globe-2" class="w-4 h-4 text-sky-500"></i>
+                <span>แผนที่ไซต์โซลาร์ทั่วประเทศไทย (Interactive GPS Map)</span>
+              </h3>
+              <p class="text-[11px] text-slate-500">คลิกที่หมุดเพื่อดูข้อมูลไซต์, ผู้ติดต่อ, รหัส AMR และเปิดนำทาง Google Maps</p>
+            </div>
+            <div class="flex items-center gap-3 text-[11px] font-medium">
+              <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span>จ่ายไฟแล้ว</span>
+              <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-sky-500 inline-block"></span>ตามแผน</span>
+              <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block"></span>ล่าช้า</span>
+            </div>
+          </div>
+          <div id="ops-thailand-map" class="w-full h-[430px] rounded-xl overflow-hidden border border-slate-200/60"></div>
+        </div>
+
+        <!-- Permit Pipeline Bottleneck Panel (5 cols) -->
+        <div class="xl:col-span-5 bg-white rounded-2xl shadow-sm border border-slate-200/80 p-4 flex flex-col">
+          <div class="flex items-center justify-between mb-3">
+            <div>
+              <h3 class="font-bold text-slate-900 text-sm flex items-center gap-2">
+                <i data-lucide="file-check-2" class="w-4 h-4 text-emerald-500"></i>
+                <span>ความคืบหน้าใบอนุญาตราชการ (Permit Pipeline)</span>
+              </h3>
+              <p class="text-[11px] text-slate-500">คลิกที่หมวดใดก็ได้เพื่อกรองตารางด้านล่างเฉพาะไซต์ที่ยังไม่ผ่าน</p>
+            </div>
+            <button onclick="clearPermitStageFilter()" class="text-[11px] text-orange-500 hover:underline font-semibold">ล้างตัวกรอง</button>
+          </div>
+          <div id="ops-permit-pipeline-list" class="space-y-2.5 flex-1 overflow-y-auto custom-scroll pr-1"></div>
+        </div>
+      </div>
+
+      <!-- Permit Directory Table -->
+      <div class="bg-white rounded-2xl shadow-sm border border-slate-200/80 p-4 sm:p-5 space-y-4">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <h3 class="font-bold text-slate-900 text-sm">ตารางติดตามใบอนุญาต, ผู้ติดต่อ, PVsyst & รหัส AMR รายไซต์ (<span id="ops-permit-shown-count">0</span>)</h3>
+          <div class="flex flex-wrap items-center gap-2">
+            <input type="text" id="ops-permit-search" oninput="renderPermitTable()" placeholder="ค้นหาชื่อไซต์ / จังหวัด / ผู้รับเหมา / ผู้ติดต่อ..." class="bg-slate-50 border border-slate-300 rounded-xl px-3 py-1.5 text-xs w-56 focus:ring-2 focus:ring-orange-500 focus:outline-none">
+            <select id="ops-permit-lot-filter" onchange="renderPermitTable()" class="bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs font-medium">
+              <option value="ALL">ทุก Lot</option>
+            </select>
+            <select id="ops-permit-region-filter" onchange="renderPermitTable()" class="bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs font-medium">
+              <option value="ALL">ทุกภาค</option>
+            </select>
+            <select id="ops-permit-stage-filter" onchange="renderPermitTable()" class="bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs font-medium">
+              <option value="ALL">ทุกสถานะ Permit</option>
+              <option value="MISSING_O1">ยังไม่ผ่าน อ.1</option>
+              <option value="MISSING_DRAWING">ยังไม่ผ่าน Drawing</option>
+              <option value="MISSING_PARALLEL">ยังไม่ผ่าน ขนานไฟ</option>
+              <option value="HAS_ISSUE">มีเอกสารติดแก้ไข</option>
+              <option value="HAS_AMR">มีข้อมูล AMR</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="overflow-x-auto custom-scroll">
+          <table class="w-full text-xs text-left border-collapse">
+            <thead>
+              <tr class="border-b border-slate-200 text-slate-500 text-[11px]">
+                <th class="py-2.5 px-3">ไซต์งาน / Lot / ผู้รับเหมา</th>
+                <th class="py-2.5 px-3">จังหวัด / พิกัด GPS</th>
+                <th class="py-2.5 px-3">ผู้ติดต่อหน้างาน</th>
+                <th class="py-2.5 px-3">AMR (User / Pass)</th>
+                <th class="py-2.5 px-3">PVsyst (PR / Yield)</th>
+                <th class="py-2.5 px-3">สถานะใบอนุญาต (โฉนด • แบบ • อ.1 • รง.4 • พค.2 • ขนานไฟ • ERC)</th>
+                <th class="py-2.5 px-2 text-right">ดูกราฟ</th>
+              </tr>
+            </thead>
+            <tbody id="ops-permit-tbody" class="divide-y divide-slate-100"></tbody>
+          </table>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- ========================================================================= -->
+    <!-- TAB 9: OPERATIONS INTEL — NTP CONTRACT & EXPIRY RADAR                     -->
+    <!-- ========================================================================= -->
+    <div id="tab-ntp" class="hidden space-y-6">
+
+      <div class="bg-white p-4 sm:p-5 rounded-2xl shadow-sm border border-slate-200/80 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div class="flex items-center space-x-3">
+          <div class="w-10 h-10 rounded-xl bg-rose-500/15 text-rose-400 flex items-center justify-center shrink-0">
+            <i data-lucide="clock-alert" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 class="font-bold text-slate-900 text-base">ศูนย์ติดตามสัญญา NTP & แจ้งเตือนหมดอายุ (NTP Expiry Radar)</h2>
+              <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 border border-emerald-200">Read-Only 100%</span>
+            </div>
+            <p class="text-xs text-slate-500">เชื่อมข้อมูลแท็บ <code class="font-mono text-[11px]">NTP</code> เข้ากับ % ก่อสร้างจริง เพื่อแยกไซต์ที่หมดสัญญาแต่ยังไม่เสร็จออกทันที • ซิงก์ล่าสุด: <span id="ops-ntp-synced-at">-</span></p>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2.5">
+          <label class="inline-flex items-center gap-2 text-xs font-medium text-slate-600 bg-slate-100 px-3 py-2 rounded-xl cursor-pointer select-none">
+            <input type="checkbox" id="ops-ntp-include-cc" onchange="loadNtpRadarTab(true)" class="rounded border-slate-300 text-orange-500 focus:ring-orange-500">
+            <span>แสดงไซต์ CC</span>
+          </label>
+          <button onclick="refreshOpsIntelAll()" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-3.5 py-2 rounded-xl flex items-center gap-1.5 transition shadow-xs">
+            <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+            <span>ซิงก์ชีตล่าสุด</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- NTP 5-Column KPI Strip -->
+      <div class="cy-kpi-strip rounded-2xl grid grid-cols-2 lg:grid-cols-5 overflow-hidden">
+        <div class="cy-kpi-cell p-4 border-b lg:border-b-0 border-r cursor-pointer" onclick="setNtpStateFilter('EXPIRED_ACTIVE')">
+          <p class="text-[11px] text-rose-500 font-semibold">🚨 หมดอายุ & ยังไม่เสร็จ</p>
+          <p class="text-2xl font-bold text-rose-500 mt-1" id="ops-ntp-kpi-expired">-</p>
+          <p class="text-[11px] text-slate-400 mt-0.5" id="ops-ntp-kpi-expired-mwp">- MWp (เร่งด่วน)</p>
+        </div>
+        <div class="cy-kpi-cell p-4 border-b lg:border-b-0 lg:border-r cursor-pointer" onclick="setNtpStateFilter('EXPIRING_SOON')">
+          <p class="text-[11px] text-amber-500 font-semibold">⏳ ใกล้หมดอายุ (≤30 วัน)</p>
+          <p class="text-2xl font-bold text-amber-500 mt-1" id="ops-ntp-kpi-soon">-</p>
+          <p class="text-[11px] text-slate-400 mt-0.5">ต้องเร่งปิดงานก่อนครบกำหนด</p>
+        </div>
+        <div class="cy-kpi-cell p-4 border-b lg:border-b-0 border-r cursor-pointer" onclick="setNtpStateFilter('ACTIVE_ON_TIME')">
+          <p class="text-[11px] text-sky-500 font-semibold">🟢 ปกติอยู่ในสัญญา</p>
+          <p class="text-2xl font-bold text-sky-500 mt-1" id="ops-ntp-kpi-active">-</p>
+          <p class="text-[11px] text-slate-400 mt-0.5">ยังไม่ครบกำหนด NTP</p>
+        </div>
+        <div class="cy-kpi-cell p-4 border-b lg:border-b-0 lg:border-r cursor-pointer" onclick="setNtpStateFilter('UNSIGNED')">
+          <p class="text-[11px] text-slate-500 font-semibold">⚪ ยังไม่เซ็น NTP</p>
+          <p class="text-2xl font-bold text-slate-700 mt-1" id="ops-ntp-kpi-unsigned">-</p>
+          <p class="text-[11px] text-slate-400 mt-0.5">รอลงนามเริ่มต้นสัญญา</p>
+        </div>
+        <div class="cy-kpi-cell p-4 col-span-2 lg:col-span-1 cursor-pointer" onclick="setNtpStateFilter('COMPLETED_ENERGIZED')">
+          <p class="text-[11px] text-emerald-500 font-semibold">✅ จ่ายไฟ / เสร็จแล้ว</p>
+          <p class="text-2xl font-bold text-emerald-500 mt-1" id="ops-ntp-kpi-done">-</p>
+          <p class="text-[11px] text-slate-400 mt-0.5">ปิดความเสี่ยงสัญญาแล้ว</p>
+        </div>
+      </div>
+
+      <!-- NTP Lot Breakdown Chart -->
+      <div class="bg-white rounded-2xl shadow-sm border border-slate-200/80 p-4 sm:p-5">
+        <div class="flex items-center justify-between mb-2">
+          <h3 class="font-bold text-slate-900 text-sm">สรุปสถานะสัญญา NTP แยกตาม Lot</h3>
+          <span class="text-[11px] text-slate-500">คลิกที่การ์ด KPI ด้านบนเพื่อกรองตารางตามสถานะ</span>
+        </div>
+        <div id="ops-ntp-lot-chart" class="w-full h-[250px]"></div>
+      </div>
+
+      <!-- NTP Table -->
+      <div class="bg-white rounded-2xl shadow-sm border border-slate-200/80 p-4 sm:p-5 space-y-4">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <h3 class="font-bold text-slate-900 text-sm">รายการสัญญา NTP เรียงตามความเร่งด่วน (<span id="ops-ntp-shown-count">0</span>)</h3>
+          <div class="flex flex-wrap items-center gap-2">
+            <input type="text" id="ops-ntp-search" oninput="renderNtpTable()" placeholder="ค้นหาชื่อไซต์ / หมายเหตุ..." class="bg-slate-50 border border-slate-300 rounded-xl px-3 py-1.5 text-xs w-52 focus:ring-2 focus:ring-orange-500 focus:outline-none">
+            <select id="ops-ntp-lot-filter" onchange="renderNtpTable()" class="bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs font-medium">
+              <option value="ALL">ทุก Lot</option>
+            </select>
+            <select id="ops-ntp-state-filter" onchange="renderNtpTable()" class="bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs font-medium">
+              <option value="ALL">ทุกสถานะ NTP</option>
+              <option value="EXPIRED_ACTIVE">🚨 หมดอายุ & ยังไม่เสร็จ</option>
+              <option value="EXPIRING_SOON">⏳ ใกล้หมดอายุ (≤30 วัน)</option>
+              <option value="ACTIVE_ON_TIME">🟢 อยู่ในสัญญา</option>
+              <option value="UNSIGNED">⚪ ยังไม่เซ็น NTP</option>
+              <option value="COMPLETED_ENERGIZED">✅ จ่ายไฟ/เสร็จแล้ว</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="overflow-x-auto custom-scroll">
+          <table class="w-full text-xs text-left border-collapse">
+            <thead>
+              <tr class="border-b border-slate-200 text-slate-500 text-[11px]">
+                <th class="py-2.5 px-3">ไซต์งาน / Lot</th>
+                <th class="py-2.5 px-3 text-right">kWp</th>
+                <th class="py-2.5 px-3">วันที่เซ็น</th>
+                <th class="py-2.5 px-3 text-center">อายุ (วัน)</th>
+                <th class="py-2.5 px-3">วันหมดอายุ NTP</th>
+                <th class="py-2.5 px-3">สถานะ / นับถอยหลัง</th>
+                <th class="py-2.5 px-3">ความคืบหน้าจริง</th>
+                <th class="py-2.5 px-3">หมายเหตุ (NOTES)</th>
+                <th class="py-2.5 px-2 text-right">ดูกราฟ</th>
+              </tr>
+            </thead>
+            <tbody id="ops-ntp-tbody" class="divide-y divide-slate-100"></tbody>
+          </table>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- ========================================================================= -->
+    <!-- TAB 10: OPERATIONS INTEL — EQUIPMENT READINESS, CARPORT & PANEL STOCK     -->
+    <!-- ========================================================================= -->
+    <div id="tab-equipment" class="hidden space-y-6">
+
+      <div class="bg-white p-4 sm:p-5 rounded-2xl shadow-sm border border-slate-200/80 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div class="flex items-center space-x-3">
+          <div class="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
+            <i data-lucide="package-check" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 class="font-bold text-slate-900 text-base">ศูนย์ติดตามความพร้อมอุปกรณ์ 10 หมวด, Carport & สต็อกแผง</h2>
+              <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 border border-emerald-200">Read-Only 100%</span>
+            </div>
+            <p class="text-xs text-slate-500">รวมข้อมูลจากแท็บ <code class="font-mono text-[11px]">อุปกรณ์</code>, <code class="font-mono text-[11px]">Carport Standard Lot2,3</code>, <code class="font-mono text-[11px]">Site list 5.4</code> และ <code class="font-mono text-[11px]">INVERTER HOUSE</code> • ซิงก์ล่าสุด: <span id="ops-eq-synced-at">-</span></p>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2.5">
+          <label class="inline-flex items-center gap-2 text-xs font-medium text-slate-600 bg-slate-100 px-3 py-2 rounded-xl cursor-pointer select-none">
+            <input type="checkbox" id="ops-eq-include-cc" onchange="loadEquipmentTab(true)" class="rounded border-slate-300 text-orange-500 focus:ring-orange-500">
+            <span>แสดงไซต์ CC</span>
+          </label>
+          <button onclick="refreshOpsIntelAll()" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-3.5 py-2 rounded-xl flex items-center gap-1.5 transition shadow-xs">
+            <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+            <span>ซิงก์ชีตล่าสุด</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Equipment 5-Column KPI Strip -->
+      <div class="cy-kpi-strip rounded-2xl grid grid-cols-2 lg:grid-cols-5 overflow-hidden">
+        <div class="cy-kpi-cell p-4 border-b lg:border-b-0 border-r">
+          <p class="text-[11px] text-slate-500 font-medium">ความพร้อมอุปกรณ์เฉลี่ย</p>
+          <p class="text-2xl font-bold text-emerald-500 mt-1" id="ops-eq-kpi-avg">-</p>
+          <p class="text-[11px] text-slate-400 mt-0.5" id="ops-eq-kpi-ready">พร้อมครบ 100% จำนวน - ไซต์</p>
+        </div>
+        <div class="cy-kpi-cell p-4 border-b lg:border-b-0 lg:border-r">
+          <p class="text-[11px] text-rose-500 font-semibold">คอขวดที่ค้างส่งมากสุด</p>
+          <p class="text-xl font-bold text-rose-500 mt-1 truncate" id="ops-eq-kpi-bottleneck">-</p>
+          <p class="text-[11px] text-slate-400 mt-0.5" id="ops-eq-kpi-bottleneck-sub">รอจัดส่งเข้าหน้างาน - ไซต์</p>
+        </div>
+        <div class="cy-kpi-cell p-4 border-b lg:border-b-0 border-r">
+          <p class="text-[11px] text-slate-500 font-medium">Carport (ส่งแล้ว / ทั้งหมด)</p>
+          <p class="text-2xl font-bold text-sky-500 mt-1" id="ops-eq-kpi-carport">-</p>
+          <p class="text-[11px] text-slate-400 mt-0.5" id="ops-eq-kpi-carport-sub">รอผลิต/จัดส่ง - ไซต์</p>
+        </div>
+        <div class="cy-kpi-cell p-4 border-b lg:border-b-0 lg:border-r">
+          <p class="text-[11px] text-slate-500 font-medium">สต็อกแผงที่มีตอนนี้</p>
+          <p class="text-2xl font-bold text-amber-500 mt-1" id="ops-eq-kpi-panels">-</p>
+          <p class="text-[11px] text-slate-400 mt-0.5">แผง (715W / 725W / 730W)</p>
+        </div>
+        <div class="cy-kpi-cell p-4 col-span-2 lg:col-span-1">
+          <p class="text-[11px] text-slate-500 font-medium">Inverter House (AT Lot2)</p>
+          <p class="text-2xl font-bold text-orange-500 mt-1" id="ops-eq-kpi-invhouse">-</p>
+          <p class="text-[11px] text-slate-400 mt-0.5">ได้รับของแล้ว / ทั้งหมด</p>
+        </div>
+      </div>
+
+      <!-- Sub-View Tabs -->
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="button" onclick="switchEquipmentSubView('matrix')" id="eq-subbtn-matrix" class="px-4 py-2 rounded-xl text-xs font-bold bg-[#e8491d] text-white shadow-xs transition">1. ความพร้อม 10 หมวด (Matrix)</button>
+        <button type="button" onclick="switchEquipmentSubView('carport')" id="eq-subbtn-carport" class="px-4 py-2 rounded-xl text-xs font-semibold bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 transition">2. ผลิต & จัดส่ง Carport</button>
+        <button type="button" onclick="switchEquipmentSubView('panels')" id="eq-subbtn-panels" class="px-4 py-2 rounded-xl text-xs font-semibold bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 transition">3. คลังแผง & การโยกย้าย</button>
+        <button type="button" onclick="switchEquipmentSubView('invhouse')" id="eq-subbtn-invhouse" class="px-4 py-2 rounded-xl text-xs font-semibold bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 transition">4. จัดส่ง Inverter House</button>
+      </div>
+
+      <!-- SUB-VIEW 1: 10-Category Equipment Matrix -->
+      <div id="eq-subview-matrix" class="space-y-4">
+        <!-- 10 Category Readiness Cards (Clickable to filter missing sites!) -->
+        <div id="ops-eq-cat-cards" class="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-2.5"></div>
+
+        <div class="bg-white rounded-2xl shadow-sm border border-slate-200/80 p-4 sm:p-5 space-y-4">
+          <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <h3 class="font-bold text-slate-900 text-sm">ตารางสถานะอุปกรณ์ 10 หมวดรายไซต์ (<span id="ops-eq-shown-count">0</span>)</h3>
+            <div class="flex flex-wrap items-center gap-2">
+              <input type="text" id="ops-eq-search" oninput="renderEquipmentMatrixTable()" placeholder="ค้นหาชื่อไซต์ / ผู้รับเหมา..." class="bg-slate-50 border border-slate-300 rounded-xl px-3 py-1.5 text-xs w-48 focus:ring-2 focus:ring-orange-500 focus:outline-none">
+              <select id="ops-eq-lot-filter" onchange="renderEquipmentMatrixTable()" class="bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs font-medium">
+                <option value="ALL">ทุก Lot</option>
+              </select>
+              <select id="ops-eq-missing-filter" onchange="renderEquipmentMatrixTable()" class="bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs font-medium">
+                <option value="ALL">ทุกสถานะความพร้อม</option>
+                <option value="NOT_READY">⚠️ แสดงเฉพาะไซต์ที่ยังขาดของ</option>
+                <option value="inv_house">ขาด: Inverter House</option>
+                <option value="mounting">ขาด: Mounting</option>
+                <option value="pv">ขาด: PV Panel</option>
+                <option value="rsd">ขาด: RSD</option>
+                <option value="inverter">ขาด: Inverter</option>
+                <option value="dc_cable">ขาด: สาย DC</option>
+                <option value="sensor">ขาด: Sensor</option>
+                <option value="ee_panel">ขาด: EE Panel</option>
+                <option value="transformer">ขาด: Transformer</option>
+                <option value="ctpt">ขาด: MV CTPT</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="overflow-x-auto custom-scroll">
+            <table class="w-full text-xs text-left border-collapse">
+              <thead>
+                <tr class="border-b border-slate-200 text-slate-500 text-[10px]">
+                  <th class="py-2.5 px-2.5">ไซต์งาน / Lot / ผู้รับเหมา</th>
+                  <th class="py-2.5 px-2 text-center">ความพร้อม</th>
+                  <th class="py-2.5 px-1.5 text-center" title="Inverter House">House</th>
+                  <th class="py-2.5 px-1.5 text-center" title="Mounting">Mount</th>
+                  <th class="py-2.5 px-1.5 text-center" title="PV Panel">PV</th>
+                  <th class="py-2.5 px-1.5 text-center" title="RSD">RSD</th>
+                  <th class="py-2.5 px-1.5 text-center" title="Inverter">Inv</th>
+                  <th class="py-2.5 px-1.5 text-center" title="สาย DC">DC</th>
+                  <th class="py-2.5 px-1.5 text-center" title="Sensor">Sens</th>
+                  <th class="py-2.5 px-1.5 text-center" title="EE Panel">EE</th>
+                  <th class="py-2.5 px-1.5 text-center" title="Transformer">TR</th>
+                  <th class="py-2.5 px-1.5 text-center" title="MV CTPT">CTPT</th>
+                  <th class="py-2.5 px-2 text-right">กราฟ</th>
+                </tr>
+              </thead>
+              <tbody id="ops-eq-tbody" class="divide-y divide-slate-100"></tbody>
+            </table>
+          </div>
+          <div class="flex flex-wrap items-center gap-4 text-[11px] text-slate-500 pt-1">
+            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span>เข้าหน้างานแล้ว (Onsite) — ชี้เมาส์เพื่อดูวันที่</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-amber-400 inline-block"></span>รอจัดส่ง (Pending)</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-slate-400/40 inline-block"></span>ไม่ใช้หมวดนี้ (N/A)</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- SUB-VIEW 2: Carport Manufacturing & Delivery -->
+      <div id="eq-subview-carport" class="hidden bg-white rounded-2xl shadow-sm border border-slate-200/80 p-4 sm:p-5 space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <h3 class="font-bold text-slate-900 text-sm">สถานะผลิต & จัดส่ง Carport Standard Lot 2–3 (<span id="ops-cp-shown-count">0</span>)</h3>
+          <div class="flex flex-wrap items-center gap-2">
+            <input type="text" id="ops-cp-search" oninput="renderCarportTable()" placeholder="ค้นหาไซต์ / จังหวัด / ผู้ผลิต..." class="bg-slate-50 border border-slate-300 rounded-xl px-3 py-1.5 text-xs w-48 focus:ring-2 focus:ring-orange-500 focus:outline-none">
+            <select id="ops-cp-status-filter" onchange="renderCarportTable()" class="bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs font-medium">
+              <option value="ALL">ทุกสถานะ</option>
+              <option value="DELIVERED">จัดส่งแล้ว</option>
+              <option value="IN_PROGRESS">รอจัดส่ง / กำลังผลิต</option>
+              <option value="PENDING">รอดำเนินการ</option>
+            </select>
+          </div>
+        </div>
+        <div class="overflow-x-auto custom-scroll">
+          <table class="w-full text-xs text-left border-collapse">
+            <thead>
+              <tr class="border-b border-slate-200 text-slate-500 text-[11px]">
+                <th class="py-2.5 px-3">ไซต์งาน / Lot / จังหวัด</th>
+                <th class="py-2.5 px-2 text-right">kWp / แผง</th>
+                <th class="py-2.5 px-2 text-center">ขนาดโต๊ะ (3x14..3x40)</th>
+                <th class="py-2.5 px-2">ผู้ผลิต</th>
+                <th class="py-2.5 px-2">KPG Plan</th>
+                <th class="py-2.5 px-2 text-center">Adaptor</th>
+                <th class="py-2.5 px-3">สถานะการผลิต / จัดส่ง</th>
+              </tr>
+            </thead>
+            <tbody id="ops-cp-tbody" class="divide-y divide-slate-100"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- SUB-VIEW 3: PV Panel Stock & Transfers -->
+      <div id="eq-subview-panels" class="hidden space-y-4">
+        <div id="ops-panel-stock-cards" class="grid grid-cols-1 sm:grid-cols-3 gap-4"></div>
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div class="lg:col-span-5 bg-white rounded-2xl shadow-sm border border-slate-200/80 p-4 space-y-3">
+            <h3 class="font-bold text-slate-900 text-sm">คลังสต็อก & รายการโยกย้ายแผง (Site list 5.4)</h3>
+            <div class="overflow-x-auto custom-scroll">
+              <table class="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr class="border-b border-slate-200 text-slate-500 text-[11px]">
+                    <th class="py-2 px-2">ต้นทาง / คลัง</th>
+                    <th class="py-2 px-2 text-right">715W</th>
+                    <th class="py-2 px-2 text-right">730W</th>
+                    <th class="py-2 px-2">ปลายทาง / หมายเหตุ</th>
+                  </tr>
+                </thead>
+                <tbody id="ops-panel-transfers-tbody" class="divide-y divide-slate-100"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="lg:col-span-7 bg-white rounded-2xl shadow-sm border border-slate-200/80 p-4 space-y-3">
+            <h3 class="font-bold text-slate-900 text-sm">แผนจัดสรรแผง & อินเวอร์เตอร์ (Lot 3 / 3-2 / Lot 4)</h3>
+            <div class="overflow-x-auto custom-scroll max-h-[420px]">
+              <table class="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr class="border-b border-slate-200 text-slate-500 text-[11px]">
+                    <th class="py-2 px-2">ไซต์งาน / Lot</th>
+                    <th class="py-2 px-2 text-right">kWp</th>
+                    <th class="py-2 px-2 text-right">715W</th>
+                    <th class="py-2 px-2 text-right">730W</th>
+                    <th class="py-2 px-2 text-center">Inv 50/125</th>
+                    <th class="py-2 px-2 text-right">RSD</th>
+                  </tr>
+                </thead>
+                <tbody id="ops-panel-alloc-tbody" class="divide-y divide-slate-100"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- SUB-VIEW 4: Inverter House Delivery Schedule -->
+      <div id="eq-subview-invhouse" class="hidden bg-white rounded-2xl shadow-sm border border-slate-200/80 p-4 sm:p-5 space-y-4">
+        <h3 class="font-bold text-slate-900 text-sm">ตารางจัดส่ง Inverter House 175 Lot 2 (AT) (<span id="ops-ih-shown-count">0</span>)</h3>
+        <div class="overflow-x-auto custom-scroll">
+          <table class="w-full text-xs text-left border-collapse">
+            <thead>
+              <tr class="border-b border-slate-200 text-slate-500 text-[11px]">
+                <th class="py-2.5 px-3">ไซต์งาน / Lot</th>
+                <th class="py-2.5 px-3">สเปก House</th>
+                <th class="py-2.5 px-3">ผู้รับหน้างาน / เบอร์โทร</th>
+                <th class="py-2.5 px-3">จังหวัด / พิกัด</th>
+                <th class="py-2.5 px-3">รอบจัดส่ง</th>
+                <th class="py-2.5 px-3">สถานะ</th>
+              </tr>
+            </thead>
+            <tbody id="ops-ih-tbody" class="divide-y divide-slate-100"></tbody>
+          </table>
+        </div>
+      </div>
+
+    </div>
+
       </main>
     </div>
   </div>
@@ -2264,6 +2783,7 @@
     <span id="toast-msg">บันทึกสำเร็จ</span>
   </div>
 
-  <script src="/static/app.js?v=20261212_v2.1.0"></script>
+  <script src="/static/app.js?v=20261225_v3.0.0"></script>
+  <script src="/static/ops_intel.js?v=20261225_v3.0.0"></script>
 </body>
 </html>
