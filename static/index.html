@@ -432,6 +432,15 @@
     .leaflet-container {
       font-family: 'Prompt', 'Inter', sans-serif !important;
       z-index: 10;
+      background: #0d0e12;
+    }
+    html.cy-dark #ops-thailand-map.cy-map-road .leaflet-tile-pane {
+      filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(94%) saturate(85%);
+    }
+    html.cy-dark .leaflet-control-layers {
+      background: #141418 !important;
+      color: #f4f4f5 !important;
+      border: 1px solid rgba(255, 255, 255, 0.14) !important;
     }
     html.cy-dark .leaflet-popup-content-wrapper,
     html.cy-dark .leaflet-popup-tip {
@@ -2824,7 +2833,7 @@
     <span id="toast-msg">บันทึกสำเร็จ</span>
   </div>
 
-  <script src="/static/app.js?v=20261225_v3.0.1"></script>
-  <script src="/static/ops_intel.js?v=20261225_v3.0.1"></script>
+  <script src="/static/app.js?v=20261225_v3.0.2"></script>
+  <script src="/static/ops_intel.js?v=20261225_v3.0.2"></script>
 </body>
 </html>

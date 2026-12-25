@@ -170,23 +170,43 @@ function _getPermitFilteredRows() {
   });
 }
 
-function _opsTileUrlForTheme() {
-  const dark = typeof isCyDarkMode === 'function' ? isCyDarkMode() : true;
-  return dark
-    ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
-    : 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
-}
-
 function renderThailandGpsMap() {
   const mapEl = document.getElementById('ops-thailand-map');
   if (!mapEl || typeof L === 'undefined') return;
 
   if (!opsLeafletMap) {
+    mapEl.classList.add('cy-map-road');
     opsLeafletMap = L.map(mapEl, { zoomControl: true }).setView([13.9, 101.0], 6);
-    opsTileLayer = L.tileLayer(_opsTileUrlForTheme(), {
-      maxZoom: 18,
-      attribution: '&copy; OpenStreetMap &copy; CARTO'
-    }).addTo(opsLeafletMap);
+
+    const osmRoadLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors'
+    });
+    const esriSatLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 19,
+      attribution: '&copy; Esri World Imagery'
+    });
+
+    opsTileLayer = osmRoadLayer;
+    osmRoadLayer.addTo(opsLeafletMap);
+
+    L.control.layers(
+      {
+        '🗺️ แผนที่ถนน (ไทย)': osmRoadLayer,
+        '🛰️ ภาพถ่ายดาวเทียม': esriSatLayer
+      },
+      null,
+      { position: 'topright', collapsed: false }
+    ).addTo(opsLeafletMap);
+
+    opsLeafletMap.on('baselayerchange', function(e) {
+      if (e.name && e.name.includes('ดาวเทียม')) {
+        mapEl.classList.remove('cy-map-road');
+      } else {
+        mapEl.classList.add('cy-map-road');
+      }
+    });
+
     opsMarkerLayer = L.layerGroup().addTo(opsLeafletMap);
   } else {
     opsLeafletMap.invalidateSize();
@@ -819,12 +839,8 @@ function renderInvHouseTable(rows) {
 
 // Theme change hook from app.js toggleTheme()
 function onOpsThemeChanged() {
-  if (opsLeafletMap && opsTileLayer) {
-    opsLeafletMap.removeLayer(opsTileLayer);
-    opsTileLayer = L.tileLayer(_opsTileUrlForTheme(), {
-      maxZoom: 18,
-      attribution: '&copy; OpenStreetMap &copy; CARTO'
-    }).addTo(opsLeafletMap);
+  if (opsLeafletMap) {
+    opsLeafletMap.invalidateSize();
   }
   if (currentTab === 'ntp' && opsNtpData) {
     renderNtpLotChart(opsNtpData.lot_breakdown || []);
