@@ -1364,7 +1364,7 @@ async function renderComparisonTab() {
       const barColor = curStatus === 'DELAYED' ? 'bg-rose-500' : (curStatus === 'SLIGHT_DELAY' ? 'bg-amber-500' : 'bg-emerald-600');
 
       return `
-        <div class="bg-gradient-to-br ${gradClass} rounded-2xl p-4 border shadow-sm flex flex-col justify-between space-y-3">
+        <div class="cy-cat-card bg-gradient-to-br ${gradClass} rounded-2xl p-4 border shadow-sm flex flex-col justify-between space-y-3">
           <div>
             <div class="flex items-start justify-between gap-2">
               <div class="flex items-center gap-2.5">
@@ -1373,7 +1373,7 @@ async function renderComparisonTab() {
                 </div>
                 <div>
                   <h5 class="font-bold text-slate-900 text-xs sm:text-sm leading-tight">${cat.category}</h5>
-                  <p class="text-[11px] text-slate-500 mt-0.5">น้ำหนักใน Lot: <span class="font-bold font-mono text-slate-800">${cat.weight_pct}%</span></p>
+                  <p class="text-[11px] text-slate-500 mt-0.5">สัดส่วนน้ำหนักรวม: <span class="font-bold font-mono text-slate-800">${cat.weight_pct}%</span></p>
                 </div>
               </div>
               ${statusBadge}
@@ -1382,7 +1382,7 @@ async function renderComparisonTab() {
             <!-- Progress in category -->
             <div class="mt-3 space-y-1.5">
               <div class="flex justify-between text-[11px]">
-                <span class="text-slate-600 font-medium">ความคืบหน้าในหมวดนี้:</span>
+                <span class="text-slate-600 font-medium">ความคืบหน้าในหมวดนี้ (เต็ม 100%):</span>
                 <span class="font-bold font-mono text-slate-800">${cat.cat_actual_pct}% <span class="text-slate-400 font-normal">/ แผน ${cat.cat_planned_pct}%</span></span>
               </div>
               <div class="w-full bg-slate-200/80 rounded-full h-2 relative overflow-hidden">
@@ -1394,16 +1394,16 @@ async function renderComparisonTab() {
 
           <!-- Contribution & Variance Stats -->
           <div class="pt-2.5 border-t border-slate-200/60 grid grid-cols-3 gap-2 text-center text-[11px]">
-            <div class="bg-white/80 rounded-xl p-1.5 border border-slate-100 shadow-xs">
-              <div class="text-slate-400 text-[10px]">${isWeeklyMode ? 'แผนสัปดาห์นี้' : 'แผนสะสม'}</div>
+            <div class="cy-cat-stat-box bg-white/80 rounded-xl p-1.5 border border-slate-100 shadow-xs">
+              <div class="text-slate-500 text-[10px]">${isWeeklyMode ? 'แผนสัปดาห์นี้' : `แผนสะสม (เต็ม ${cat.weight_pct}%)`}</div>
               <div class="font-bold font-mono text-[#2563eb] text-xs mt-0.5">${planContrib}%</div>
             </div>
-            <div class="bg-white/80 rounded-xl p-1.5 border border-slate-100 shadow-xs">
-              <div class="text-slate-400 text-[10px]">${isWeeklyMode ? 'ทำจริงสัปดาห์นี้' : 'ทำจริงสะสม'}</div>
+            <div class="cy-cat-stat-box bg-white/80 rounded-xl p-1.5 border border-slate-100 shadow-xs">
+              <div class="text-slate-500 text-[10px]">${isWeeklyMode ? 'ทำจริงสัปดาห์นี้' : `ทำจริง (เต็ม ${cat.weight_pct}%)`}</div>
               <div class="font-bold font-mono text-[#10b981] text-xs mt-0.5">${actContrib}%</div>
             </div>
-            <div class="bg-white/80 rounded-xl p-1.5 border border-slate-100 shadow-xs">
-              <div class="text-slate-400 text-[10px]">${isWeeklyMode ? 'ผลต่างสัปดาห์นี้' : 'ความล่าช้า/ผลต่าง'}</div>
+            <div class="cy-cat-stat-box bg-white/80 rounded-xl p-1.5 border border-slate-100 shadow-xs">
+              <div class="text-slate-500 text-[10px]">${isWeeklyMode ? 'ผลต่างสัปดาห์นี้' : 'ผลต่าง (น้ำหนักรวม)'}</div>
               <div class="font-bold font-mono ${varContrib >= 0 ? 'text-emerald-600' : 'text-rose-600'} text-xs mt-0.5">
                 ${varContrib >= 0 ? '+' : ''}${varContrib}%
               </div>

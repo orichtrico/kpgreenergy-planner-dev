@@ -212,22 +212,63 @@
       border-color: rgba(255, 255, 255, 0.08) !important;
     }
 
-    /* Crisp Dark Typography */
+    /* Crisp Dark Typography (High Contrast for Mobile & Desktop) */
     html.cy-dark :not(#printable-report):not(#printable-report *).text-slate-900,
     html.cy-dark :not(#printable-report):not(#printable-report *).text-slate-800 {
-      color: #f4f4f5 !important;
+      color: #f8fafc !important;
     }
     html.cy-dark :not(#printable-report):not(#printable-report *).text-slate-700 {
-      color: #d4d4d8 !important;
+      color: #e4e4e7 !important;
     }
     html.cy-dark :not(#printable-report):not(#printable-report *).text-slate-600 {
-      color: #a1a1aa !important;
+      color: #cbd5e1 !important;
     }
     html.cy-dark :not(#printable-report):not(#printable-report *).text-slate-500 {
-      color: #8e8d94 !important;
+      color: #a1a1aa !important;
     }
     html.cy-dark :not(#printable-report):not(#printable-report *).text-slate-400 {
-      color: #71717a !important;
+      color: #94a3b8 !important;
+    }
+
+    /* Fix Translucent Light Gradient Cards & White Pills in Dark Mode */
+    html.cy-dark .cy-cat-card,
+    html.cy-dark :not(#printable-report):not(#printable-report *).from-blue-50,
+    html.cy-dark :not(#printable-report):not(#printable-report *).from-blue-50\/70,
+    html.cy-dark :not(#printable-report):not(#printable-report *).from-sky-50,
+    html.cy-dark :not(#printable-report):not(#printable-report *).from-sky-50\/70,
+    html.cy-dark :not(#printable-report):not(#printable-report *).from-emerald-50,
+    html.cy-dark :not(#printable-report):not(#printable-report *).from-emerald-50\/70,
+    html.cy-dark :not(#printable-report):not(#printable-report *).from-slate-50 {
+      background-image: linear-gradient(145deg, #17171c 0%, #111115 100%) !important;
+      background-color: #141418 !important;
+      border-color: rgba(255, 255, 255, 0.10) !important;
+    }
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-white\/80,
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-white\/90,
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-white\/70,
+    html.cy-dark .cy-cat-stat-box {
+      background-color: #1d1d24 !important;
+      border-color: rgba(255, 255, 255, 0.09) !important;
+    }
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-sky-100 {
+      background-color: rgba(56, 189, 248, 0.16) !important;
+    }
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-sky-700,
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-\[\#2563eb\] {
+      color: #60a5fa !important;
+    }
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-\[\#10b981\] {
+      color: #34d399 !important;
+    }
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-rose-600 {
+      color: #fb7185 !important;
+    }
+    html.cy-dark :not(#printable-report):not(#printable-report *).text-emerald-600 {
+      color: #4ade80 !important;
+    }
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-slate-200\/80,
+    html.cy-dark :not(#printable-report):not(#printable-report *).bg-slate-200\/60 {
+      background-color: rgba(255, 255, 255, 0.10) !important;
     }
 
     /* Soft Tinted Badges & Alert Surfaces in CyFocus Dark Mode */
@@ -429,11 +470,11 @@
   <!-- Signature CyFocus Warm Ember Top Atmospheric Glow -->
   <div class="cy-ambient-glow fixed inset-0 pointer-events-none z-0"></div>
 
-  <!-- Mobile Sidebar Backdrop -->
+  <!-- Mobile Sidebar Backdrop (sits BELOW z-50 sidebar cleanly in root stacking context) -->
   <div id="cy-sidebar-backdrop" onclick="closeMobileSidebar()" class="fixed inset-0 bg-black/70 backdrop-blur-xs z-40 hidden lg:hidden"></div>
 
-  <!-- APP SHELL: CYFOCUS SIDEBAR + COMMAND CENTER MAIN WORKSPACE -->
-  <div class="relative z-10 min-h-screen flex">
+  <!-- APP SHELL: CYFOCUS SIDEBAR + COMMAND CENTER MAIN WORKSPACE (no z-10 trap!) -->
+  <div class="relative min-h-screen flex">
 
     <!-- LEFT SIDEBAR (CY • FOCUS STYLE) -->
     <aside id="cy-sidebar" class="fixed lg:sticky top-0 left-0 z-50 h-screen w-64 shrink-0 border-r flex flex-col justify-between transition-transform duration-200 -translate-x-full lg:translate-x-0">
@@ -2783,7 +2824,7 @@
     <span id="toast-msg">บันทึกสำเร็จ</span>
   </div>
 
-  <script src="/static/app.js?v=20261225_v3.0.0"></script>
-  <script src="/static/ops_intel.js?v=20261225_v3.0.0"></script>
+  <script src="/static/app.js?v=20261225_v3.0.1"></script>
+  <script src="/static/ops_intel.js?v=20261225_v3.0.1"></script>
 </body>
 </html>
