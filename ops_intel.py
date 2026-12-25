@@ -458,6 +458,26 @@ class OperationsIntelEngine:
                 cap = matched["capacity_kwp"]
 
             # 10 Equipment Readiness Categories (exact verified 0-based indices)
+            # Cross-checked against Progress milestones so installed items (>0%) are recognized as already onsite
+            # even when nobody filled in the delivery date on the อุปกรณ์ tab!
+            eq_to_progress_ms = {
+                "inv_house": [13, 14],   # 0.Inverter Station / 1.MDB&INVERTER Shelf
+                "mounting": [16],        # 3.Mounting structure installation
+                "pv": [18],              # 5.PV module installation
+                "rsd": [18, 31],         # 5.PV module installation / Testing & Commissioning
+                "inverter": [19],        # 6.Inverter Installation
+                "dc_cable": [23],        # 10.Cabling & Termination PV to Inverters
+                "sensor": [25],          # 12.Weather Station Installation
+                "ee_panel": [20],        # 7.Electrical Panel Installation
+                "transformer": [27],     # 14.Transformer Installation and Tie in
+                "ctpt": [28],            # 15.Protection Relay Panel & CT PT MV/LV
+            }
+
+            prj_full = None
+            if matched and matched.get("id"):
+                prj_full = getattr(self.engine, "projects_dict", {}).get(str(matched["id"]))
+            prj_milestones = (prj_full.get("milestones", []) if isinstance(prj_full, dict) else []) or []
+
             specs_and_status = [
                 ("inv_house", "Inverter House", self._cell(r, 11), [self._cell(r, 9), self._cell(r, 10)]),
                 ("mounting", "Mounting", self._cell(r, 17), [self._cell(r, 12), self._cell(r, 13), self._cell(r, 14), self._cell(r, 15), self._cell(r, 16)]),
@@ -474,14 +494,34 @@ class OperationsIntelEngine:
             categories = {}
             req_cnt = 0
             onsite_cnt = 0
+            inferred_cnt = 0
             missing_labels = []
+            unclaimed_labels = []
             for key, label, onsite_val, spec_list in specs_and_status:
                 st, note = _classify_onsite_status(onsite_val, spec_list)
-                categories[key] = {"status": st, "note": note, "label": label}
+                ms_pct_max = 0.0
+                ms_matched_name = ""
+                if st == "PENDING" and prj_milestones:
+                    for mi in eq_to_progress_ms.get(key, []):
+                        if mi < len(prj_milestones):
+                            mp = float(prj_milestones[mi].get("actual_pct") or 0.0)
+                            if mp > ms_pct_max:
+                                ms_pct_max = mp
+                                ms_matched_name = prj_milestones[mi].get("name", "")
+                    if ms_pct_max > 0:
+                        st = "INFERRED_ONSITE"
+                        pct_disp = int(round(ms_pct_max * 100))
+                        note = f"อ้างอิงจาก Progress: {ms_matched_name} {pct_disp}% (ยังไม่ลงวันที่ในแท็บอุปกรณ์)"
+
+                categories[key] = {"status": st, "note": note, "label": label, "progress_pct": int(round(ms_pct_max * 100))}
                 if st != "NA":
                     req_cnt += 1
                     if st == "ONSITE":
                         onsite_cnt += 1
+                    elif st == "INFERRED_ONSITE":
+                        onsite_cnt += 1
+                        inferred_cnt += 1
+                        unclaimed_labels.append(label)
                     else:
                         missing_labels.append(label)
 
@@ -507,9 +547,11 @@ class OperationsIntelEngine:
                 "inv_125_qty": inv_125,
                 "categories": categories,
                 "onsite_count": onsite_cnt,
+                "inferred_count": inferred_cnt,
                 "required_count": req_cnt,
                 "readiness_pct": readiness_pct,
                 "missing_items": missing_labels,
+                "unclaimed_items": unclaimed_labels,
                 "actual_progress_pct": matched["actual_progress_pct"] if matched else 0.0,
                 "is_energized": matched["is_energized"] if matched else False,
                 "is_cc": is_cc
@@ -892,7 +934,9 @@ class OperationsIntelEngine:
         ]
         category_stats = []
         for k, lbl in cat_defs:
-            ons = sum(1 for r in eq_rows if r["categories"][k]["status"] == "ONSITE")
+            sheet_ons = sum(1 for r in eq_rows if r["categories"][k]["status"] == "ONSITE")
+            inf_ons = sum(1 for r in eq_rows if r["categories"][k]["status"] == "INFERRED_ONSITE")
+            ons = sheet_ons + inf_ons
             pen = sum(1 for r in eq_rows if r["categories"][k]["status"] == "PENDING")
             na = sum(1 for r in eq_rows if r["categories"][k]["status"] == "NA")
             req = ons + pen
@@ -901,16 +945,19 @@ class OperationsIntelEngine:
                 "key": k,
                 "label": lbl,
                 "onsite": ons,
+                "sheet_onsite": sheet_ons,
+                "inferred_onsite": inf_ons,
                 "pending": pen,
                 "na": na,
                 "required": req,
                 "ready_pct": pct
             })
 
-        # Sort bottlenecks by most pending sites first
+        # Sort bottlenecks by most TRUE pending sites first
         bottleneck = max(category_stats, key=lambda c: c["pending"]) if category_stats else {"label": "-", "pending": 0}
         avg_readiness = round(sum(r["readiness_pct"] for r in eq_rows) / len(eq_rows), 1) if eq_rows else 0.0
         fully_ready = sum(1 for r in eq_rows if r["readiness_pct"] >= 100.0)
+        unclaimed_sites_count = sum(1 for r in eq_rows if (r.get("inferred_count") or 0) > 0)
 
         cp_delivered = sum(1 for r in cp_rows if r["status_code"] == "DELIVERED")
         cp_pending = len(cp_rows) - cp_delivered
@@ -926,6 +973,7 @@ class OperationsIntelEngine:
                 "total_sites": len(eq_rows),
                 "avg_readiness_pct": avg_readiness,
                 "fully_ready_sites": fully_ready,
+                "unclaimed_sites_count": unclaimed_sites_count,
                 "bottleneck_label": bottleneck["label"],
                 "bottleneck_pending": bottleneck["pending"],
                 "carport_total": len(cp_rows),

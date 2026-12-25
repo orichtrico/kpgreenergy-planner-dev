@@ -2201,17 +2201,18 @@
               </select>
               <select id="ops-eq-missing-filter" onchange="renderEquipmentMatrixTable()" class="bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs font-medium">
                 <option value="ALL">ทุกสถานะความพร้อม</option>
-                <option value="NOT_READY">⚠️ แสดงเฉพาะไซต์ที่ยังขาดของ</option>
-                <option value="inv_house">ขาด: Inverter House</option>
-                <option value="mounting">ขาด: Mounting</option>
-                <option value="pv">ขาด: PV Panel</option>
-                <option value="rsd">ขาด: RSD</option>
-                <option value="inverter">ขาด: Inverter</option>
-                <option value="dc_cable">ขาด: สาย DC</option>
-                <option value="sensor">ขาด: Sensor</option>
-                <option value="ee_panel">ขาด: EE Panel</option>
-                <option value="transformer">ขาด: Transformer</option>
-                <option value="ctpt">ขาด: MV CTPT</option>
+                <option value="NOT_READY">⚠️ ขาดของจริง (ยังไม่ติดตั้งใน Progress)</option>
+                <option value="UNCLAIMED">🔵 ติดตั้งแล้วแต่ยังไม่ลงในแท็บอุปกรณ์</option>
+                <option value="inv_house">ขาดจริง: Inverter House</option>
+                <option value="mounting">ขาดจริง: Mounting</option>
+                <option value="pv">ขาดจริง: PV Panel</option>
+                <option value="rsd">ขาดจริง: RSD</option>
+                <option value="inverter">ขาดจริง: Inverter</option>
+                <option value="dc_cable">ขาดจริง: สาย DC</option>
+                <option value="sensor">ขาดจริง: Sensor</option>
+                <option value="ee_panel">ขาดจริง: EE Panel</option>
+                <option value="transformer">ขาดจริง: Transformer</option>
+                <option value="ctpt">ขาดจริง: MV CTPT</option>
               </select>
             </div>
           </div>
@@ -2239,8 +2240,9 @@
             </table>
           </div>
           <div class="flex flex-wrap items-center gap-4 text-[11px] text-slate-500 pt-1">
-            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span>เข้าหน้างานแล้ว (Onsite) — ชี้เมาส์เพื่อดูวันที่</span>
-            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-amber-400 inline-block"></span>รอจัดส่ง (Pending)</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span>ลงวันที่รับของแล้ว (แท็บอุปกรณ์)</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-sky-500 inline-block"></span>ติดตั้งแล้วตาม Progress (ยังไม่ลงวันที่ในแท็บอุปกรณ์)</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-amber-400 inline-block"></span>ขาดของจริง (ยังไม่เข้าหน้างาน & Progress 0%)</span>
             <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-slate-400/40 inline-block"></span>ไม่ใช้หมวดนี้ (N/A)</span>
           </div>
         </div>
@@ -2833,7 +2835,7 @@
     <span id="toast-msg">บันทึกสำเร็จ</span>
   </div>
 
-  <script src="/static/app.js?v=20261225_v3.0.2"></script>
-  <script src="/static/ops_intel.js?v=20261225_v3.0.2"></script>
+  <script src="/static/app.js?v=20261225_v3.1.0"></script>
+  <script src="/static/ops_intel.js?v=20261225_v3.1.0"></script>
 </body>
 </html>

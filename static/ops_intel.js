@@ -586,9 +586,9 @@ async function loadEquipmentTab(forceReload = false) {
 
   setTxt('ops-eq-synced-at', d.synced_at || '-');
   setTxt('ops-eq-kpi-avg', `${s.avg_readiness_pct ?? 0}%`);
-  setTxt('ops-eq-kpi-ready', `พร้อมครบ 100% จำนวน ${s.fully_ready_sites ?? 0} / ${s.total_sites ?? 0} ไซต์`);
+  setTxt('ops-eq-kpi-ready', `พร้อมครบ 100% จำนวน ${s.fully_ready_sites ?? 0}/${s.total_sites ?? 0} ไซต์ (เทียบ Progress แล้ว)`);
   setTxt('ops-eq-kpi-bottleneck', s.bottleneck_label || '-');
-  setTxt('ops-eq-kpi-bottleneck-sub', `รอจัดส่งเข้าหน้างาน ${s.bottleneck_pending ?? 0} ไซต์`);
+  setTxt('ops-eq-kpi-bottleneck-sub', `ขาดของจริง (Progress 0%) จำนวน ${s.bottleneck_pending ?? 0} ไซต์`);
   setTxt('ops-eq-kpi-carport', `${s.carport_delivered ?? 0} / ${s.carport_total ?? 0}`);
   setTxt('ops-eq-kpi-carport-sub', `รอผลิต/จัดส่ง ${s.carport_pending ?? 0} ไซต์`);
   setTxt('ops-eq-kpi-panels', Number(s.panel_stock_total || 0).toLocaleString());
@@ -630,12 +630,13 @@ function renderEquipmentCategoryCards(stats) {
   const el = document.getElementById('ops-eq-cat-cards');
   if (!el) return;
   el.innerHTML = stats.map(c => {
-    const color = c.ready_pct >= 80 ? 'text-emerald-500' : (c.ready_pct >= 50 ? 'text-amber-500' : 'text-rose-500');
+    const color = c.ready_pct >= 95 ? 'text-emerald-500' : (c.ready_pct >= 80 ? 'text-sky-500' : 'text-amber-500');
+    const tip = `${c.label}: ลงแท็บอุปกรณ์ ${c.sheet_onsite || 0} | ติดตั้งแล้วจาก Progress ${c.inferred_onsite || 0} | ขาดของจริง ${c.pending} (คลิกเพื่อกรองไซต์ที่ขาดจริง)`;
     return `
-      <div onclick="selectEquipmentMissingCategory('${c.key}')" title="คลิกเพื่อกรองเฉพาะไซต์ที่ยังขาด ${c.label}" class="bg-white rounded-xl border border-slate-200/80 p-2.5 hover:border-orange-500/60 cursor-pointer transition text-center">
+      <div onclick="selectEquipmentMissingCategory('${c.key}')" title="${_opsEsc(tip)}" class="bg-white rounded-xl border border-slate-200/80 p-2.5 hover:border-orange-500/60 cursor-pointer transition text-center">
         <div class="text-[10px] font-semibold text-slate-500 truncate">${_opsEsc(c.label)}</div>
         <div class="text-base font-extrabold ${color} mt-0.5">${c.ready_pct}%</div>
-        <div class="text-[10px] text-slate-400">ส่ง ${c.onsite} | <span class="${c.pending > 0 ? 'text-amber-500 font-semibold' : ''}">รอ ${c.pending}</span></div>
+        <div class="text-[10px] text-slate-400">พร้อม ${c.onsite} | <span class="${c.pending > 0 ? 'text-rose-500 font-bold' : 'text-emerald-500'}">ขาด ${c.pending}</span></div>
       </div>`;
   }).join('');
 }
@@ -646,8 +647,11 @@ function _eqDot(catObj) {
   if (st === 'ONSITE') {
     return `<span title="${_opsEsc(tip)}" class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-emerald-500/20 text-emerald-500 text-[10px] font-bold">✓</span>`;
   }
+  if (st === 'INFERRED_ONSITE') {
+    return `<span title="${_opsEsc(tip)}" class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-sky-500/20 text-sky-400 border border-sky-400/40 text-[10px] font-bold">✓</span>`;
+  }
   if (st === 'PENDING') {
-    return `<span title="${_opsEsc(tip)}" class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-amber-500/20 text-amber-500 text-[10px] font-bold">•</span>`;
+    return `<span title="${_opsEsc(tip)}" class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-amber-500/25 text-amber-400 text-[10px] font-bold">•</span>`;
   }
   return `<span title="${_opsEsc(tip)}" class="inline-flex items-center justify-center w-5 h-5 rounded-full text-slate-400/50 text-[10px]">-</span>`;
 }
@@ -662,7 +666,8 @@ function renderEquipmentMatrixTable() {
   const rows = (opsEquipData.equipment_rows || []).filter(r => {
     if (lotF !== 'ALL' && r.lot !== lotF) return false;
     if (missF === 'NOT_READY' && r.readiness_pct >= 100) return false;
-    if (missF !== 'ALL' && missF !== 'NOT_READY') {
+    if (missF === 'UNCLAIMED' && !(r.inferred_count > 0)) return false;
+    if (missF !== 'ALL' && missF !== 'NOT_READY' && missF !== 'UNCLAIMED') {
       if (r.categories?.[missF]?.status !== 'PENDING') return false;
     }
     if (q) {
